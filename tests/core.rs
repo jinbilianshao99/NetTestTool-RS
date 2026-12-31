@@ -639,8 +639,8 @@ fn parses_linux_and_windows_interface_json_filtering_loopback() {
 async fn byte_line_reader_splits_cr_lf_and_handles_non_utf8() {
     use nettesttool_rs_lib::util::ByteLineReader;
 
-    // 空格 (0x20) 确保在 Windows GBK 解码下不会吞掉后续 ASCII 首字符
-    let raw: &[u8] = b"line1\r\nprogress1\rprogress2\n\xff\xfe invalid-utf8";
+    // 真实 GBK 字节 (\xd6\xd0\xce\xc4 = "中文") + 异常字节，验证 Windows GBK 与 Unix UTF-8 容错均不中断
+    let raw: &[u8] = b"line1\r\nprogress1\rprogress2\n\xd6\xd0\xce\xc4 invalid-utf8";
     let mut reader = ByteLineReader::new(raw, true);
     let mut lines = Vec::new();
     while let Some(line) = reader.next_line().await.unwrap() {
@@ -651,6 +651,9 @@ async fn byte_line_reader_splits_cr_lf_and_handles_non_utf8() {
     assert_eq!(lines[1], "progress1");
     assert_eq!(lines[2], "progress2");
     assert!(lines[3].contains("invalid-utf8"));
+    if cfg!(target_os = "windows") {
+        assert!(lines[3].contains("中文"));
+    }
 
     // split_cr = false 时，独立 \r 保留在行内
     let raw2: &[u8] = b"a\rb\nc\r\n";

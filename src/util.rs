@@ -34,10 +34,10 @@ pub fn is_windows() -> bool {
     cfg!(target_os = "windows")
 }
 
-/// 按平台解码命令输出（Windows 使用 GBK/CP936，其余使用 UTF-8 容错解码）。
+/// 按平台解码命令输出（Windows 使用 GBK/CP936 无 BOM 嗅探解码，其余使用 UTF-8 容错解码）。
 pub fn decode_output(bytes: &[u8]) -> String {
     if is_windows() {
-        let (text, _, _) = encoding_rs::GBK.decode(bytes);
+        let (text, _) = encoding_rs::GBK.decode_without_bom_handling(bytes);
         text.into_owned()
     } else {
         String::from_utf8_lossy(bytes).into_owned()
