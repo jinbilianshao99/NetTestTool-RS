@@ -2,8 +2,8 @@
 
 NetTestTool Pro 的 Rust 重构版本：基于 **Tauri v2 + Rust** 的跨平台桌面网络测试、调试与自动化验收工作台。界面沿用原 Electron 版的原生 HTML/CSS/JS 前端，主进程逻辑全部由 Rust 实现。
 
-> 当前版本：**v0.2.0** · 更新明细见 [CHANGELOG.md](CHANGELOG.md) · 采用 [MIT License](LICENSE)。
-> 遵循工作区统一研发与需求规范：[../AGENTS.md](../AGENTS.md) 与 [../REQUIREMENTS.md](../REQUIREMENTS.md)。
+> 当前版本：**v0.2.1** · 更新明细见 [CHANGELOG.md](CHANGELOG.md) · 采用 [MIT License](LICENSE)。
+> 项目需求见 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)。
 
 ## 核心功能
 
@@ -27,8 +27,9 @@ NetTestTool Pro 的 Rust 重构版本：基于 **Tauri v2 + Rust** 的跨平台�
 ## 构建与运行
 
 ```bash
-cd /home/lsx/Code/Rust/NetTestTool-RS
+cd NetTestTool-RS
 cargo test --locked          # 单元测试与集成测试
+node --test tests/frontend.test.cjs  # 前端回归，Node.js 20+，无需 npm install
 cargo build --release --locked
 ./target/release/nettesttool-rs
 ```
@@ -67,9 +68,9 @@ sh scripts/check.sh          # fmt + clippy -D warnings + test + release build
 
 ## 已知限制
 
-- 当前在 Linux 上完成构建与 64 项自动化测试；Windows/macOS 代码路径已实现（含 JSON 单元测试）但未在目标真机验证。
+- 三平台自动化测试无法覆盖所有真机网络、驱动和权限组合。原生 ICMP 不可用时需安装系统 ping。
 - 自动更新（`updater-status` 事件）尚未接入发布通道与签名密钥，仅保留前端监听接口。
-- 随包二进制仅提供 Linux/Windows 版本，macOS 需系统安装 `iperf`。
+- 源码仓库提供 Linux/Windows 随包二进制，macOS 发布工作流另行打包 iPerf 2。
 
 ## 项目结构
 

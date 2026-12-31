@@ -2,9 +2,8 @@
 
 ## 项目状态
 
-- 路径：`/home/lsx/Code/Rust/NetTestTool-RS`
-- 版本：v0.2.0，Rust 1.100.1，Edition 2024，Tauri v2（`unsafe_code = "forbid"`）
-- 已完成相对原 Electron v1.7.3 的全量源码审查、P0–P3 缺陷修复与 64 项自动化测试补齐，Linux 下全量质量门禁与 Release 构建全部通过
+- 版本：v0.2.1，Rust 1.100.1，Edition 2024，Tauri v2（`unsafe_code = "forbid"`）
+- 已完成相对原 Electron v1.7.3 的全量源码审查、P0–P3 缺陷修复。本次更新与验证说明见 CHANGELOG.md 和 docs/TEST_REPORT.md
 
 ## 关键文件
 
@@ -18,9 +17,9 @@
 - `src/socket_debug.rs`：TCP/UDP 调试（支持客户端 `localAddress`、UDP `SO_REUSEADDR`、有界写队列与 `conn_id` 防错乱）
 - `src/automation.rs`：自动化编排引擎（`active_run_id` 隔离，支持取消后报告回传与立即重启）
 - `frontend/bridge.js` & `frontend/renderer/transfer.js`：IPC 桥与按传输发送页生效的原生拖放
-- `tests/core.rs`、`tests/integration.rs`、`tests/modules.rs`：64 项单元测试、集成测试与故障注入回归套件
+- `tests/core.rs`、`tests/integration.rs`、`tests/modules.rs`：单元测试、集成测试与故障注入回归套件
 
-## 最近验证结果
+## 早期版本验证结果
 
 - `cargo fmt --all -- --check`：通过
 - `cargo check --workspace --all-targets --locked`：通过
