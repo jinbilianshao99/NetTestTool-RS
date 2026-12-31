@@ -389,8 +389,7 @@ impl SystemModule {
     /// 采样一次网卡流量。
     pub async fn sample_nic_traffic(&self) -> Value {
         let now = now_millis();
-        let raw_stats = self.read_raw_nic_counters().await;
-        let ifaces = self.get_interfaces().await;
+        let (raw_stats, ifaces) = tokio::join!(self.read_raw_nic_counters(), self.get_interfaces());
         let (prev, prev_time) = {
             let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             (s.prev.clone(), s.prev_time)

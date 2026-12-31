@@ -161,11 +161,11 @@ async fn free_tcp_port() -> u16 {
 }
 
 /// 在各平台内核临时端口段（Linux 32768..60999 / Win & macOS 49152..65535）之外挑选确定返回 ECONNREFUSED 的关闭端口，
-/// 避免并发 `:0` 监听测试抢占，同时兼容 Linux / Windows / macOS（macOS 对 bind 未 listen 端口会超时而非 RST）。
+/// 避免并发 `:0` 监听测试抢占，同时兼容 Linux / Windows（回环 RST 需 ~1-2s 重试）/ macOS。
 async fn find_closed_tcp_port(range_start: u16) -> u16 {
     for port in range_start..range_start + 100 {
         if let Ok(Err(e)) = tokio::time::timeout(
-            Duration::from_millis(200),
+            Duration::from_millis(3500),
             TcpStream::connect(("127.0.0.1", port)),
         )
         .await
@@ -375,12 +375,12 @@ async fn system_interfaces_host_info_and_nic_monitor() {
     };
     assert_eq!(info["platform"], expected_plat);
 
-    // 启动网卡监控收到至少 1 次更新并停止
+    // 启动网卡监控收到至少 1 次更新并停止（Windows 冷启动 PowerShell 需数秒，给予 12s 宽限）
     let started = h.state.system.start_nic_monitor(Some(&json!(800)));
     assert_eq!(started["running"], true);
     let sample = h
         .sink
-        .wait_for("nic-traffic-update", Duration::from_secs(3), |_| true)
+        .wait_for("nic-traffic-update", Duration::from_secs(12), |_| true)
         .await;
     assert!(sample.is_some(), "应收到 nic-traffic-update 事件");
     let stopped = h.state.system.stop_nic_monitor();
@@ -1595,7 +1595,7 @@ async fn diagnostics_port_probe_and_layered_cancellation() {
     let closed = h
         .state
         .diagnostics
-        .probe_tcp_port_once("127.0.0.1", closed_port, 1000, None)
+        .probe_tcp_port_once("127.0.0.1", closed_port, 3500, None)
         .await;
     assert_eq!(closed["status"], "closed");
     assert_eq!(closed["errorCode"], "ECONNREFUSED");
@@ -1665,7 +1665,7 @@ async fn automation_strict_port_closed_verdict_and_persistence() {
             "steps": [
                 { "type": "http", "name": "HTTP 200", "target": format!("http://{http_addr}/"), "expectStatus": 200 },
                 { "type": "port", "name": "端口开放", "target": "127.0.0.1", "port": open_port, "expectOpen": true },
-                { "type": "port", "name": "真实关闭", "target": "127.0.0.1", "port": closed_port, "expectOpen": false },
+                { "type": "port", "name": "真实关闭", "target": "127.0.0.1", "port": closed_port, "expectOpen": false, "timeoutMs": 3500 },
                 { "type": "port", "name": "非法目标非误判", "target": "bad host!!", "port": 80, "expectOpen": false },
                 { "type": "port", "name": "不可解析非误判", "target": "nonexistent.invalid", "port": 80, "expectOpen": false, "timeoutMs": 800 }
             ]
