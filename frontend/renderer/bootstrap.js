@@ -72,6 +72,11 @@
 
         const tabOrder = ['info', 'scan', 'ping', 'throughput', 'transfer', 'socket', 'diagnostics', 'automation'];
         document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && CommandPaletteModule?.isOpen) {
+                e.preventDefault();
+                CommandPaletteModule.close();
+                return;
+            }
             if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
                 if (e.key.toLowerCase() === 'k') {
                     e.preventDefault();
@@ -85,6 +90,8 @@
                 }
             }
         });
+
+        if (!window.api) return;
 
         window.api.onNicTrafficUpdate?.((snap) => NetworkInfoModule.handleNicTraffic(snap));
         window.api.onPingReply((data) => PingModule.handleReply(data));

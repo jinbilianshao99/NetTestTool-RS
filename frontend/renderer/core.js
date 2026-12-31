@@ -168,15 +168,31 @@ const ThemeController = {
                 ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg><span>深色</span>'
                 : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg><span>浅色</span>';
         }
-        const gridColor = next === 'light' ? 'rgba(15, 23, 42, 0.08)' : 'rgba(255, 255, 255, 0.06)';
-        const tickColor = next === 'light' ? '#475569' : '#7d8590';
+        const gridColor = next === 'light' ? 'rgba(15, 23, 42, 0.08)' : 'rgba(148, 163, 184, 0.1)';
+        const tickColor = next === 'light' ? '#475569' : '#7f8ea3';
+        const primary = next === 'light' ? '#0891b2' : '#22b8cf';
+        const primaryFill = next === 'light' ? 'rgba(8, 145, 178, 0.12)' : 'rgba(34, 184, 207, 0.14)';
+        const accent = next === 'light' ? '#059669' : '#10b981';
+        const accentFill = next === 'light' ? 'rgba(5, 150, 105, 0.12)' : 'rgba(16, 185, 129, 0.14)';
         CONFIG.CHART_COLORS.grid = gridColor;
         CONFIG.CHART_COLORS.tick = tickColor;
-        Object.values(StateManager.charts).forEach(chart => {
+        CONFIG.CHART_COLORS.primary = primary;
+        CONFIG.CHART_COLORS.primaryFill = primaryFill;
+        CONFIG.CHART_COLORS.accent = accent;
+        CONFIG.CHART_COLORS.accentFill = accentFill;
+        Object.entries(StateManager.charts).forEach(([key, chart]) => {
             if (!chart) return;
             if (chart.options?.scales?.y) {
                 chart.options.scales.y.grid.color = gridColor;
                 chart.options.scales.y.ticks.color = tickColor;
+            }
+            const ds = chart.data?.datasets?.[0];
+            if (ds) {
+                const lineColor = key === 'throughput' ? accent : primary;
+                const fillColor = key === 'throughput' ? accentFill : primaryFill;
+                ds.borderColor = lineColor;
+                ds.backgroundColor = fillColor;
+                ds.pointBackgroundColor = lineColor;
             }
             chart.update('none');
         });

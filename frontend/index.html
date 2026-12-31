@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>NetTestTool Pro - 专业网络测试与诊断套件</title>
+    <title>NetTestTool-RS — 专业网络测试与诊断工作台</title>
     <link rel="stylesheet" href="./styles.css">
     <script src="./chart.js"></script>
 </head>
@@ -20,9 +20,10 @@
                     </svg>
                 </div>
                 <div class="brand-info">
-                    <span class="logo-text">NetTestTool Pro</span>
+                    <span class="logo-text">NetTestTool-RS</span>
                     <div class="version">
-                        <span id="app-version">v1.7.3</span>
+                        <span id="app-version">v0.1.0</span>
+                        <span class="badge badge-rust">RUST</span>
                         <span class="badge badge-hruft">HRUFT</span>
                     </div>
                 </div>
@@ -913,7 +914,7 @@
                         <label for="transfer-target-port">端口</label>
                         <input type="number" id="transfer-target-port" value="5202" min="1" max="65535">
                     </div>
-                    <div class="input-group flex-1">
+                    <div class="input-group flex-2">
                         <label for="transfer-protocol">传输协议</label>
                         <select id="transfer-protocol" onchange="toggleUdtConfig()">
                             <option value="hruft">HRUFT (可靠 UDP · BLAKE3)</option>
@@ -971,7 +972,7 @@
                         <label for="transfer-recv-port">监听端口</label>
                         <input type="number" id="transfer-recv-port" value="5202" min="1" max="65535" oninput="FileTransferModule.renderLocalAddresses()">
                     </div>
-                    <div class="input-group flex-1">
+                    <div class="input-group flex-2">
                         <label for="transfer-recv-protocol">接收协议</label>
                         <select id="transfer-recv-protocol" onchange="FileTransferModule.toggleRecvUdtConfig()">
                             <option value="hruft">HRUFT (可靠 UDP · 持续接收)</option>
@@ -1760,6 +1761,10 @@
             <kbd class="cmd-esc">ESC</kbd>
         </div>
         <div id="cmd-palette-list" class="cmd-list"></div>
+        <div class="cmd-footer">
+            <span><kbd>↑</kbd> <kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 执行 · <kbd>Esc</kbd> 关闭</span>
+            <span class="mono">NetTestTool-RS</span>
+        </div>
     </div>
 </div>
 

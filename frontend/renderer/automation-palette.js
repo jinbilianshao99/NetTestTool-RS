@@ -437,7 +437,8 @@
                 { group: '快捷操作', title: '切换深色 / 浅色主题', hint: '立即切换日间工程模式或深色模式', keywords: 'theme dark light 主题 浅色 深色 切换', run: () => ThemeController.toggle() },
                 { group: '快捷操作', title: '开启 / 停止网卡实时流量监控', hint: '实时绘制网卡收发速率曲线', keywords: 'nic monitor traffic 流量 网卡 监控', run: () => { UIController.showTab('info'); NetworkInfoModule.toggleNicMonitor(); } },
                 { group: '快捷操作', title: '刷新全部网络状态与路由表', hint: '重新采集接口、ARP、监听端口与路由', keywords: 'refresh reload 刷新 状态', run: () => { UIController.showTab('info'); NetworkInfoModule.refreshAll(); } },
-                { group: '快捷操作', title: '紧急停止全部运行中任务', hint: '立即中止 Ping、测速、扫描、Socket 与传输', keywords: 'stop all kill cancel 停止 全部 中止', run: () => UIController.stopAllTasks() }
+                { group: '快捷操作', title: '紧急停止全部运行中任务', hint: '立即中止 Ping、测速、扫描、Socket 与传输', keywords: 'stop all kill cancel 停止 全部 中止', run: () => UIController.stopAllTasks() },
+                { group: '快捷操作', title: '打开开发者工具 (DevTools)', hint: '打开 WebView 调试控制台检查 DOM 与日志', keywords: 'devtools inspect debug console 开发者 调试 控制台', run: () => window.api?.openDevTools?.() }
             ];
 
             (window.DeviceLibraryModule?.devices || []).slice(0, 12).forEach(d => {

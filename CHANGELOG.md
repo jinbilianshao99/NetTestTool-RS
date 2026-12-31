@@ -2,6 +2,11 @@
 
 ## v0.1.0 (2026-12-31)
 
+### UI 样式升级、可视化缺陷修复与跨平台发布流水线
+- **UI 样式与双主题高对比度重构：** 为深色/浅色主题建立完整语义日志与滚动条变量（修复浅色模式下 `.log-heading`/`.log-summary`/`.log-warning`/`.log-error`/`.log-success` 及滚动条 hover 低对比度缺陷）；新增 `color-scheme: dark/light` 与统一控件样式；同步 Chart.js 主题色板与品牌标识（`NetTestTool-RS` / `v0.1.0` / `RUST` / `HRUFT`）。
+- **可视化巡检缺陷修复：** 修复 `<select>` 双下拉箭头与窄列文本换行裁切；修复 `≤1160px` 概览条 4 卡片留空位问题（改为规整 2×2）；修复窄窗（`1060px`）6 标签诊断头溢出与表格横向裁切；修复命令面板（`Ctrl+K`）输入框悬浮聚焦外框与全局 `Esc` 关闭，补充 DevTools 快捷入口与键盘提示底栏。
+- **多平台 CI 与自动发布：** 新增 `.github/workflows/ci.yml` 与 `.github/workflows/release.yml`，推送 `v*` 标签自动构建并发布 Linux（`.AppImage`/`.deb`/便携包）、Windows（NSIS `.exe`/`.msi`/便携包）、macOS（`.dmg`/`.zip`）与 `SHA256SUMS.txt`。
+
 ### 缺陷修复与全模块测试补齐
 - **文件传输：** 修复 HRUFT 4.1.0 持续接收死锁问题（立即识别 `Listening on` 就绪并在单次完成后稳定重启监听）；修复 TCP v2 接收端来源 IP、发送端并发读取 ACK（大文件提前拒绝不再误报 Broken pipe）、原子提交前 `sync_data`、只读目录 `EACCES` 诊断与非法参数队列解锁。
 - **HTTP/HTTPS 与诊断：** 重写 HTTP 调试链路为 `hyper + tokio-native-tls`，实现真实 `dnsMs`/`tcpMs`/`tlsMs`/`ttfbMs`/`downloadMs`/`totalMs` 分阶段耗时、重复响应头合并、>2 MiB 即时流截断与 `CancellationToken` 中断；修复 `ignoreCert=true` 下自签名证书误报受信任问题；并发化 DNS 记录查询并支持可取消。
