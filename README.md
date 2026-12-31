@@ -2,7 +2,7 @@
 
 NetTestTool Pro 的 Rust 重构版本：基于 **Tauri v2 + Rust** 的跨平台桌面网络测试、调试与自动化验收工作台。界面沿用原 Electron 版的原生 HTML/CSS/JS 前端，主进程逻辑全部由 Rust 实现。
 
-> 当前版本：**v0.1.0** · 更新明细见 [CHANGELOG.md](CHANGELOG.md) · 采用 [MIT License](LICENSE)。
+> 当前版本：**v0.2.0** · 更新明细见 [CHANGELOG.md](CHANGELOG.md) · 采用 [MIT License](LICENSE)。
 > 遵循工作区统一研发与需求规范：[../AGENTS.md](../AGENTS.md) 与 [../REQUIREMENTS.md](../REQUIREMENTS.md)。
 
 ## 核心功能

@@ -1,12 +1,19 @@
 # 更新日志 (Changelog)
 
-## 未发布
+## v0.2.0 (2026-12-31)
 
 ### 快 Ping（原生 ICMP 毫秒级间隔）与运行时修复
 - **原生 ICMP 快 Ping：** 引入 `surge-ping`，单目标 Ping 不再逐包启动系统 `ping` 进程，改为原生 ICMP Echo 按间隔并发发包、独立等待回包；单目标最小间隔从 0.1s 降至 **0.001s（最高 1000 包/秒，在途探测上限 512）**，多目标轮询最小间隔降至 0.1s；前端输入框与快捷按钮同步支持「快 Ping 10ms / 极速 Ping 1ms」。
 - **权限回退：** 原生 ICMP 不可用（无 `ping_group_range` 权限、Windows 非管理员或域名解析失败）时自动回退系统 `ping`，行为与原版一致。
 - **修复启动 panic：** 同步 Tauri 命令在主线程直接 `tokio::spawn` 触发 `there is no reactor running`，统一改用 `tauri::async_runtime::spawn` / `spawn_blocking`。
-- **测试：** 新增 `ping_fast_interval_native_icmp`（100 包 / 1ms 间隔回环 0.11s 完成）模块测试，总计 65 项测试通过。
+- **测试：** 新增 `ping_fast_interval_native_icmp`（100 包 / 1ms 间隔回环 0.11s 完成）与 `ping_fast_sustained_stress`（1000 包 / 1ms 持续压测）模块测试，总计 66 项测试通过（debug 与 release 双构建）。
+
+### 性能与 UI 优化
+- **Ping 高频 IPC 降噪：** 间隔 < 50ms 的快 Ping 不再逐包发送 `ping-reply` 日志，改为每秒一条汇总（已发/收到/丢包/平均/最近）；`ping-sample` 仍逐包推送供统计与曲线使用。
+- **客户端与 DNS 复用：** 按 IPv4/IPv6 缓存 `surge-ping` 客户端，避免每次探测重建套接字与接收任务；Ping 域名解析结果缓存 30 秒，降低多目标/稳定性监控的重复解析开销。
+- **扫描提速：** 网段扫描改用共享客户端的原生 ICMP 探测，无权限时自动回退系统 `ping`，减少 254 次进程创建。
+- **网卡采样降载：** 网卡列表在 3 秒内复用缓存，网卡流量监控不再每 1.5 秒启动一次 `ip`/PowerShell 子进程。
+- **Ping 页面体验：** 高频模式下曲线每 50ms 取一个采样点（避免 50 个点只覆盖几十毫秒），丢包卡片补充实时包速率（包/秒）；新增「快 Ping 模式」提示、记住上次间隔，输入框与快捷按钮联动。
 
 ## v0.1.0 (2026-12-31)
 

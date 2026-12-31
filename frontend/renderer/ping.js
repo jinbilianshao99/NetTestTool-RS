@@ -6,6 +6,8 @@
 // ==================== 6. Ping 测试模块（单目标断点曲线 + 多目标并行） ====================
 const PingModule = {
     samples: [],
+    sampleTimes: [],
+    lastChartPush: 0,
     multiOrder: [],
     multiStats: new Map(),
     multiRenderScheduled: false,
@@ -62,6 +64,18 @@ const PingModule = {
         });
     },
 
+    updateFastHint() {
+        const el = document.getElementById('ping-fast-hint');
+        if (!el) return;
+        const v = parseFloat(document.getElementById('ping-interval')?.value);
+        if (Number.isFinite(v) && v > 0 && v < 0.05) {
+            const pps = Math.min(1000, Math.round(1 / v));
+            el.textContent = `⚡ 快 Ping 模式：约 ${pps} 包/秒 · 日志按秒汇总，曲线每 50ms 采样`;
+        } else {
+            el.textContent = '';
+        }
+    },
+
     usePreset(target) {
         const input = document.getElementById('ping-target');
         if (input) input.value = target;
@@ -71,6 +85,8 @@ const PingModule = {
 
     resetStats() {
         this.samples = [];
+        this.sampleTimes = [];
+        this.lastChartPush = 0;
         this.pingRenderScheduled = false;
         StateManager.pingStats = {
             count: 0, sent: 0, lost: 0, sum: 0,
@@ -118,7 +134,13 @@ const PingModule = {
         const lossCls = lossPct === 0 ? 'good' : lossPct < 5 ? 'warn' : 'bad';
         setEl('ping-loss', `${lossPct.toFixed(1)}%`, s.sent > 0 ? lossCls : '');
         const pktEl = document.getElementById('ping-packets');
-        if (pktEl) pktEl.textContent = `收 ${s.count} / 发 ${s.sent}`;
+        if (pktEl) {
+            const now = Date.now();
+            while (this.sampleTimes.length && now - this.sampleTimes[0] > 2000) this.sampleTimes.shift();
+            const recent = this.sampleTimes.filter(t => now - t <= 1000).length;
+            const rateText = StateManager.isPinging && recent > 0 ? ` · ~${recent} 包/秒` : '';
+            pktEl.textContent = `收 ${s.count} / 发 ${s.sent}${rateText}`;
+        }
     },
 
     setRunning(running) {
@@ -140,7 +162,7 @@ const PingModule = {
                 count: parseInt(document.getElementById('ping-count').value, 10) || 0
             };
             if (!config.target) { showToast('请输入 Ping 目标地址', 'warning'); return; }
-            Prefs.save({ pingTarget: config.target });
+            Prefs.save({ pingTarget: config.target, pingInterval: config.interval });
             this.resetStats();
             window.api.startPing(config);
             this.setRunning(true);
@@ -199,6 +221,11 @@ const PingModule = {
         }
 
         stats.sent += 1;
+        const now = Date.now();
+        this.sampleTimes.push(now);
+        // 高频快 Ping 时曲线按 50ms 采样一次，避免 50 个点只覆盖几十毫秒。
+        const pushChart = now - (this.lastChartPush || 0) >= 50;
+        if (pushChart) this.lastChartPush = now;
         if (sample.status === 'ok' && sample.rtt !== null && Number.isFinite(sample.rtt)) {
             const ms = Number(sample.rtt);
             stats.count += 1;
@@ -213,7 +240,7 @@ const PingModule = {
             stats.rttValues.push(ms);
             if (stats.rttValues.length > 500) stats.rttValues.shift();
             this.samples.push({ seq: stats.sent, time: sample.timestamp, status: 'OK', rttMs: ms });
-            if (chart) {
+            if (chart && pushChart) {
                 chart.data.labels.push(label);
                 chart.data.datasets[0].data.push(ms);
             }
@@ -221,7 +248,7 @@ const PingModule = {
             stats.lost += 1;
             this.samples.push({ seq: stats.sent, time: sample.timestamp, status: String(sample.status || 'TIMEOUT').toUpperCase(), rttMs: '' });
             // 超时或不可达时压入 null，使折线图渲染可见断点
-            if (chart) {
+            if (chart && pushChart) {
                 chart.data.labels.push(label);
                 chart.data.datasets[0].data.push(null);
             }

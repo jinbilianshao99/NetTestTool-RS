@@ -1,6 +1,6 @@
 [package]
 name = "nettesttool-rs"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 description = "NetTestTool-RS — 基于 Tauri v2 与 Rust 的跨平台桌面网络测试、调试与自动化验收工作台"

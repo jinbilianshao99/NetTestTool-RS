@@ -15,6 +15,7 @@
         ThemeController.apply(saved.theme || 'dark', false);
         const setVal = (id, val) => { const el = document.getElementById(id); if (el && val) el.value = val; };
         setVal('ping-target', saved.pingTarget);
+        setVal('ping-interval', saved.pingInterval);
         setVal('ping-multi-targets', saved.multiPingTargets);
         setVal('stab-targets', saved.stabTargets);
         setVal('tp-client-ip', saved.tpClientIp);
@@ -48,6 +49,7 @@
         FileTransferModule.loadHistory();
         NetworkInfoModule.refreshAll();
         PingModule.initChart();
+        PingModule.updateFastHint();
         ThroughputModule.initChart();
         DeviceLibraryModule.load();
         AutomationModule.loadSuites();

@@ -1795,14 +1795,6 @@ impl TransferModule {
                 "speed": 0.0, "remainingBytes": 0, "elapsedSeconds": elapsed,
             }),
         );
-        send_ack_frame(
-            &mut writer,
-            json!({
-                "ok": true, "fileName": final_name, "savedBytes": received, "sha256": actual_sha,
-                "protocolVersion": core::TCP_PROTOCOL_VERSION, "negotiatedVersion": negotiated_version,
-            }),
-        )
-        .await;
         self.ctx.emit(
             "file-transfer-complete",
             json!({
@@ -1832,6 +1824,15 @@ impl TransferModule {
                 core::format_file_size(received as f64)
             ),
         );
+        // 先落库与通知完成，再回 ACK，保证发送端收到成功确认时接收端状态已一致。
+        send_ack_frame(
+            &mut writer,
+            json!({
+                "ok": true, "fileName": final_name, "savedBytes": received, "sha256": actual_sha,
+                "protocolVersion": core::TCP_PROTOCOL_VERSION, "negotiatedVersion": negotiated_version,
+            }),
+        )
+        .await;
     }
 
     async fn send_tcp(

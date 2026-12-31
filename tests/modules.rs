@@ -487,6 +487,49 @@ async fn ping_fast_interval_native_icmp() {
     assert_eq!(samples.len(), 100, "应产生 100 个 ping-sample");
     let ok = samples.iter().filter(|s| s["ok"] == true).count();
     assert!(ok >= 90, "回环快 Ping 应绝大多数成功，实际 {ok}/100");
+    let replies: Vec<String> = h
+        .sink
+        .of("ping-reply")
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    assert!(
+        replies.iter().all(|r| !r.contains("来自 127.0.0.1 的回复")),
+        "高频快 Ping 不应逐包刷日志"
+    );
+    assert!(
+        replies.iter().any(|r| r.contains("快 Ping")),
+        "快 Ping 应输出汇总日志"
+    );
+}
+
+#[tokio::test]
+async fn ping_fast_sustained_stress() {
+    let h = TestHarness::new("ping-stress");
+    let probe = h.state.ping.probe_once("127.0.0.1", 32, 1500, None).await;
+    if probe["ok"] != true {
+        return;
+    }
+    let start = Instant::now();
+    h.state.ping.start(&json!({
+        "target": "127.0.0.1", "count": 1000, "interval": 0.001, "size": 32
+    }));
+    let done = h
+        .sink
+        .wait_for("ping-status", Duration::from_secs(10), |v| {
+            v["status"] == "completed"
+        })
+        .await;
+    assert!(done.is_some(), "1000 包 1ms 快 Ping 应在 10 秒内完成");
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(6),
+        "1000 包 1ms 间隔耗时过长: {elapsed:?}"
+    );
+    let samples = h.sink.of("ping-sample");
+    assert_eq!(samples.len(), 1000, "应产生 1000 个 ping-sample");
+    let ok = samples.iter().filter(|s| s["ok"] == true).count();
+    assert!(ok >= 990, "回环 1000 包应至少 990 成功，实际 {ok}");
 }
 
 #[tokio::test]
@@ -512,6 +555,11 @@ async fn scan_invalid_input_and_single_host_completion() {
         })
         .await;
     assert!(done.is_some(), "/32 单主机扫描应在超时内完成");
+    let found = h2.sink.of("scan-device-found");
+    assert!(
+        found.iter().any(|v| v["ip"] == "127.0.0.1"),
+        "扫描应发现本机回环地址"
+    );
 }
 
 // ==================== 3. Socket 调试 ====================

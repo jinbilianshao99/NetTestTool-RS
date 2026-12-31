@@ -1,7 +1,9 @@
 //! ARP 邻居表与网段扫描。
 
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,6 +13,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::core;
+use crate::ping::PingModule;
 use crate::state::Ctx;
 use crate::util::{now_millis, platform, regex_is_match, run_command};
 
@@ -310,6 +313,12 @@ impl ScanModule {
             let shared_resolver = hickory_resolver::TokioAsyncResolver::tokio_from_system_conf()
                 .ok()
                 .map(Arc::new);
+            let native_client = surge_ping::Client::new(&PingModule::surge_config_for(IpAddr::V4(
+                std::net::Ipv4Addr::UNSPECIFIED,
+            )))
+            .ok();
+            let native_ident = (uuid::Uuid::new_v4().as_u128() & 0xFFFF) as u16;
+            let seq_counter = Arc::new(AtomicU16::new(0));
             let scanned = Arc::new(Mutex::new(0usize));
             let found = Arc::new(Mutex::new(0usize));
             let last_emit = Arc::new(Mutex::new(0i64));
@@ -324,16 +333,48 @@ impl ScanModule {
                 let first_ip = first_ip.clone();
                 let last_ip = last_ip.clone();
                 let resolver = shared_resolver.clone();
+                let native_client = native_client.clone();
+                let seq_counter = seq_counter.clone();
                 async move {
                     if token.is_cancelled() {
                         return;
                     }
-                    let Ok(args) = core::scan_ping_args(&target_ip, Some(&json!(timeout_ms)), platform()) else {
-                        return;
-                    };
-                    let res = tokio::select! {
-                        _ = token.cancelled() => return,
-                        r = run_command("ping", &args, Duration::from_millis((timeout_ms + 1000) as u64)) => r,
+                    // 优先使用原生 ICMP（共享客户端），无权限时回退系统 ping。
+                    let mut native_ok: Option<(bool, Option<f64>)> = None;
+                    if let Some(client) = &native_client
+                        && let Ok(ip) = target_ip.parse::<IpAddr>()
+                    {
+                        let seq = seq_counter.fetch_add(1, Ordering::Relaxed);
+                        let res = tokio::select! {
+                            _ = token.cancelled() => return,
+                            r = PingModule::native_probe(
+                                client,
+                                ip,
+                                &target_ip,
+                                32,
+                                timeout_ms.max(50) as u64,
+                                seq,
+                                native_ident,
+                                Some(&token),
+                            ) => r,
+                        };
+                        if token.is_cancelled() {
+                            return;
+                        }
+                        let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                        native_ok = Some((ok, res.get("rtt").and_then(Value::as_f64)));
+                    }
+                    let system_res = if native_ok.is_none() {
+                        let Ok(args) = core::scan_ping_args(&target_ip, Some(&json!(timeout_ms)), platform()) else {
+                            return;
+                        };
+                        let res = tokio::select! {
+                            _ = token.cancelled() => return,
+                            r = run_command("ping", &args, Duration::from_millis((timeout_ms + 1000) as u64)) => r,
+                        };
+                        Some(res)
+                    } else {
+                        None
                     };
                     if token.is_cancelled() {
                         return;
@@ -366,14 +407,26 @@ impl ScanModule {
                             }),
                         );
                     }
-                    if regex_is_match("(?i)ttl=", &res.output) {
+                    let (is_found, rtt_val, sub) = match native_ok {
+                        Some((ok, rtt)) => (ok, rtt, false),
+                        None => match &system_res {
+                            Some(res) => {
+                                let found = regex_is_match("(?i)ttl=", &res.output);
+                                let rtt = core::parse_ping_rtt(&res.output);
+                                (
+                                    found,
+                                    rtt.get("rtt").and_then(Value::as_f64),
+                                    rtt.get("subMs").and_then(Value::as_bool).unwrap_or(false),
+                                )
+                            }
+                            None => (false, None, false),
+                        },
+                    };
+                    if is_found {
                         {
                             let mut f = found.lock().unwrap_or_else(|e| e.into_inner());
                             *f += 1;
                         }
-                        let rtt = core::parse_ping_rtt(&res.output);
-                        let rtt_val = rtt.get("rtt").and_then(Value::as_f64);
-                        let sub = rtt.get("subMs").and_then(Value::as_bool).unwrap_or(false);
                         let time_label = match rtt_val {
                             Some(v) => {
                                 let num = if v < 1.0 { format!("{v:.2}") } else { format!("{v:.1}") };

@@ -27,6 +27,8 @@ pub struct PingModule {
     single: Arc<Mutex<RunState>>,
     multi: Arc<Mutex<RunState>>,
     stability: Arc<Mutex<RunState>>,
+    clients: Arc<Mutex<HashMap<u8, Option<Client>>>>,
+    resolved: Arc<Mutex<HashMap<String, (IpAddr, std::time::Instant)>>>,
 }
 
 struct HostState {
@@ -37,6 +39,32 @@ struct HostState {
 
 struct HostSnapshot {
     online: bool,
+}
+
+#[derive(Default)]
+struct FastSummary {
+    total: i64,
+    ok: i64,
+    lost: i64,
+    sum: f64,
+    last: Option<f64>,
+}
+
+fn format_fast_summary(target: &str, s: &FastSummary) -> String {
+    let loss = if s.total > 0 {
+        (s.lost as f64 / s.total as f64) * 100.0
+    } else {
+        0.0
+    };
+    let avg = if s.ok > 0 { s.sum / s.ok as f64 } else { 0.0 };
+    let last = s
+        .last
+        .map(|v| format!("{v:.2} ms"))
+        .unwrap_or_else(|| "-".to_string());
+    format!(
+        "⚡ 快 Ping {target}: 已发 {} · 收 {} · 丢包 {loss:.1}% · 平均 {avg:.2} ms · 最近 {last}\n",
+        s.total, s.ok
+    )
 }
 
 fn clamp_interval(v: Option<&Value>, min: f64, max: f64, fallback: f64) -> f64 {
@@ -51,10 +79,46 @@ impl PingModule {
             single: Arc::new(Mutex::new(RunState::default())),
             multi: Arc::new(Mutex::new(RunState::default())),
             stability: Arc::new(Mutex::new(RunState::default())),
+            clients: Arc::new(Mutex::new(HashMap::new())),
+            resolved: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    fn surge_config_for(ip: IpAddr) -> SurgeConfig {
+    /// 带 30 秒缓存的域名解析，避免多目标/稳定性监控高频重复解析。
+    async fn resolve_target_cached(&self, target: &str) -> Option<IpAddr> {
+        if let Ok(ip) = target.parse::<IpAddr>() {
+            return Some(ip);
+        }
+        {
+            let cache = self.resolved.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((ip, ts)) = cache.get(target)
+                && ts.elapsed() < Duration::from_secs(30)
+            {
+                return Some(*ip);
+            }
+        }
+        let ip = Self::resolve_target_ip(target).await?;
+        let mut cache = self.resolved.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() > 256 {
+            cache.clear();
+        }
+        cache.insert(target.to_string(), (ip, std::time::Instant::now()));
+        Some(ip)
+    }
+
+    /// 复用按地址族缓存的 surge-ping 客户端，避免每次探测重建套接字与接收任务。
+    fn shared_client(&self, ip: IpAddr) -> Option<Client> {
+        let key = if ip.is_ipv4() { 4u8 } else { 6u8 };
+        let mut guard = self.clients.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard.get(&key) {
+            return entry.clone();
+        }
+        let client = Client::new(&Self::surge_config_for(ip)).ok();
+        guard.insert(key, client.clone());
+        client
+    }
+
+    pub(crate) fn surge_config_for(ip: IpAddr) -> SurgeConfig {
         match ip {
             IpAddr::V4(_) => SurgeConfig::default(),
             IpAddr::V6(_) => SurgeConfig::builder().kind(ICMP::V6).build(),
@@ -82,7 +146,7 @@ impl PingModule {
 
     /// 原生 ICMP Echo（surge-ping），用于毫秒级高频 Ping。
     #[allow(clippy::too_many_arguments)]
-    async fn native_probe(
+    pub(crate) async fn native_probe(
         client: &Client,
         ip: IpAddr,
         target: &str,
@@ -148,8 +212,8 @@ impl PingModule {
             });
         }
         // 优先原生 ICMP；无权限或解析失败时回退系统 ping。
-        if let Some(ip) = Self::resolve_target_ip(target).await
-            && let Ok(client) = Client::new(&Self::surge_config_for(ip))
+        if let Some(ip) = self.resolve_target_cached(target).await
+            && let Some(client) = self.shared_client(ip)
         {
             return Self::native_probe(
                 &client,
@@ -414,12 +478,8 @@ impl PingModule {
         let token = cancel.clone();
         tauri::async_runtime::spawn(async move {
             let _guard = guard;
-            let ip = PingModule::resolve_target_ip(&target).await;
-            let native = ip.and_then(|ip| {
-                Client::new(&PingModule::surge_config_for(ip))
-                    .ok()
-                    .map(|client| (ip, client))
-            });
+            let ip = module.resolve_target_cached(&target).await;
+            let native = ip.and_then(|ip| module.shared_client(ip).map(|client| (ip, client)));
             match native {
                 Some((ip, client)) => {
                     module
@@ -451,13 +511,15 @@ impl PingModule {
         });
     }
 
-    fn emit_ping_result(&self, target: &str, bytes: i64, run_id: u64, seq: i64, res: Value) {
+    fn emit_ping_sample(&self, run_id: u64, seq: i64, res: &Value) {
         let mut sample = res.clone();
         sample["runId"] = json!(run_id);
         sample["seq"] = json!(seq);
         sample["timestamp"] = json!(now_iso());
         self.ctx.emit("ping-sample", sample);
+    }
 
+    fn emit_ping_reply(&self, target: &str, bytes: i64, res: &Value) {
         let status = res.get("status").and_then(Value::as_str).unwrap_or("");
         match status {
             "missing_cmd" => {
@@ -495,6 +557,11 @@ impl PingModule {
         }
     }
 
+    fn emit_ping_result(&self, target: &str, bytes: i64, run_id: u64, seq: i64, res: Value) {
+        self.emit_ping_sample(run_id, seq, &res);
+        self.emit_ping_reply(target, bytes, &res);
+    }
+
     /// 原生 ICMP 高频循环：按间隔发包，多个探测在途并发等待回包。
     #[allow(clippy::too_many_arguments)]
     async fn run_single_fast(
@@ -514,6 +581,12 @@ impl PingModule {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // 限制在途探测数量，避免极短间隔叠加超时导致任务无界增长。
         let semaphore = Arc::new(tokio::sync::Semaphore::new(512));
+        // 高频模式（<50ms）不逐包输出日志，改为每秒汇总，避免 IPC 与日志刷屏。
+        let fast_mode = interval_ms < 50;
+        let summary = Arc::new(Mutex::new(FastSummary::default()));
+        let mut summary_ticker = tokio::time::interval(Duration::from_secs(1));
+        summary_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        summary_ticker.tick().await;
         let mut sent: i64 = 0;
         loop {
             if token.is_cancelled() {
@@ -533,6 +606,22 @@ impl PingModule {
             tokio::select! {
                 _ = token.cancelled() => break,
                 _ = ticker.tick() => {}
+                _ = summary_ticker.tick(), if fast_mode => {
+                    let snapshot = {
+                        let s = summary.lock().unwrap_or_else(|e| e.into_inner());
+                        (s.total, s.ok, s.lost, s.sum, s.last)
+                    };
+                    if snapshot.0 > 0 {
+                        let s = FastSummary {
+                            total: snapshot.0,
+                            ok: snapshot.1,
+                            lost: snapshot.2,
+                            sum: snapshot.3,
+                            last: snapshot.4,
+                        };
+                        self.ctx.emit("ping-reply", format_fast_summary(target, &s));
+                    }
+                }
             }
             if token.is_cancelled() {
                 break;
@@ -543,6 +632,7 @@ impl PingModule {
             let token_inner = token.clone();
             let client_inner = client.clone();
             let target_owned = target.to_string();
+            let summary_inner = summary.clone();
             set.spawn(async move {
                 let _permit = permit;
                 let res = PingModule::native_probe(
@@ -559,11 +649,46 @@ impl PingModule {
                 if token_inner.is_cancelled() {
                     return;
                 }
-                module.emit_ping_result(&target_owned, bytes, run_id, seq, res);
+                if fast_mode {
+                    let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                    let rtt = res.get("rtt").and_then(Value::as_f64);
+                    {
+                        let mut s = summary_inner.lock().unwrap_or_else(|e| e.into_inner());
+                        s.total += 1;
+                        if ok {
+                            s.ok += 1;
+                            s.sum += rtt.unwrap_or(0.0);
+                            if let Some(v) = rtt {
+                                s.last = Some(v);
+                            }
+                        } else {
+                            s.lost += 1;
+                        }
+                    }
+                    module.emit_ping_sample(run_id, seq, &res);
+                } else {
+                    module.emit_ping_result(&target_owned, bytes, run_id, seq, res);
+                }
             });
         }
         while set.join_next().await.is_some() {}
         if !token.is_cancelled() {
+            if fast_mode {
+                let snapshot = {
+                    let s = summary.lock().unwrap_or_else(|e| e.into_inner());
+                    (s.total, s.ok, s.lost, s.sum, s.last)
+                };
+                if snapshot.0 > 0 {
+                    let s = FastSummary {
+                        total: snapshot.0,
+                        ok: snapshot.1,
+                        lost: snapshot.2,
+                        sum: snapshot.3,
+                        last: snapshot.4,
+                    };
+                    self.ctx.emit("ping-reply", format_fast_summary(target, &s));
+                }
+            }
             self.finish_single(run_id, &token, "completed");
         }
     }

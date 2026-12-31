@@ -18,6 +18,7 @@ struct NicState {
     cancel: Option<CancellationToken>,
     running: bool,
     run_id: u64,
+    ifaces_cache: Option<(i64, Vec<Value>)>,
 }
 
 /// 系统信息模块。
@@ -389,7 +390,23 @@ impl SystemModule {
     /// 采样一次网卡流量。
     pub async fn sample_nic_traffic(&self) -> Value {
         let now = now_millis();
-        let (raw_stats, ifaces) = tokio::join!(self.read_raw_nic_counters(), self.get_interfaces());
+        // 网卡拓扑变化很慢，3 秒内复用缓存，避免每次采样都启动 ip/PowerShell 子进程。
+        let cached = {
+            let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.ifaces_cache
+                .clone()
+                .filter(|(ts, _)| now - *ts < 3000)
+                .map(|(_, list)| list)
+        };
+        let (raw_stats, ifaces) = match cached {
+            Some(list) => (self.read_raw_nic_counters().await, list),
+            None => {
+                let (raw, list) = tokio::join!(self.read_raw_nic_counters(), self.get_interfaces());
+                let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                s.ifaces_cache = Some((now, list.clone()));
+                (raw, list)
+            }
+        };
         let (prev, prev_time) = {
             let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             (s.prev.clone(), s.prev_time)

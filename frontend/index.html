@@ -22,7 +22,7 @@
                 <div class="brand-info">
                     <span class="logo-text">NetTestTool-RS</span>
                     <div class="version">
-                        <span id="app-version">v0.1.0</span>
+                        <span id="app-version">v0.2.0</span>
                         <span class="badge badge-rust">RUST</span>
                         <span class="badge badge-hruft">HRUFT</span>
                     </div>
@@ -468,7 +468,7 @@
                         </div>
                         <div class="input-group flex-1">
                             <label for="ping-interval">间隔 (秒，最小 0.001)</label>
-                            <input type="number" id="ping-interval" value="1" min="0.001" max="3600" step="0.001">
+                            <input type="number" id="ping-interval" value="1" min="0.001" max="3600" step="0.001" oninput="PingModule.updateFastHint()">
                         </div>
                         <div class="input-group flex-1">
                             <label for="ping-size">包大小 (字节)</label>
@@ -488,8 +488,9 @@
                         <button type="button" class="chip" onclick="PingModule.usePreset('8.8.8.8')">8.8.8.8</button>
                         <button type="button" class="chip" onclick="PingModule.usePreset('223.5.5.5')">223.5.5.5</button>
                         <button type="button" class="chip" onclick="PingModule.usePreset('127.0.0.1')">127.0.0.1</button>
-                        <button type="button" class="chip" onclick="document.getElementById('ping-interval').value='0.01'">快 Ping 10ms</button>
-                        <button type="button" class="chip" onclick="document.getElementById('ping-interval').value='0.001'">极速 Ping 1ms</button>
+                        <button type="button" class="chip" onclick="document.getElementById('ping-interval').value='0.01';PingModule.updateFastHint()">快 Ping 10ms</button>
+                        <button type="button" class="chip" onclick="document.getElementById('ping-interval').value='0.001';PingModule.updateFastHint()">极速 Ping 1ms</button>
+                        <span class="chart-hint" id="ping-fast-hint" style="margin-left:auto"></span>
                     </div>
                 </div>
 
@@ -525,7 +526,7 @@
                     <div class="chart-header">
                         <h3>实时延迟曲线（超时以断点显示）</h3>
                         <div class="chart-actions">
-                            <span class="chart-hint">最近 50 次采样</span>
+                            <span class="chart-hint">最近 50 个采样点（高频时每 50ms 取一点）</span>
                             <button type="button" class="btn-icon" onclick="PingModule.saveToHistory()">保存报告</button>
                             <button type="button" class="btn-icon" onclick="PingModule.exportCsv()">导出 CSV</button>
                         </div>

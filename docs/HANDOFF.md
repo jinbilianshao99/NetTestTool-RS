@@ -3,7 +3,7 @@
 ## 项目状态
 
 - 路径：`/home/lsx/Code/Rust/NetTestTool-RS`
-- 版本：v0.1.0，Rust 1.100.1，Edition 2024，Tauri v2（`unsafe_code = "forbid"`）
+- 版本：v0.2.0，Rust 1.100.1，Edition 2024，Tauri v2（`unsafe_code = "forbid"`）
 - 已完成相对原 Electron v1.7.3 的全量源码审查、P0–P3 缺陷修复与 64 项自动化测试补齐，Linux 下全量质量门禁与 Release 构建全部通过
 
 ## 关键文件
