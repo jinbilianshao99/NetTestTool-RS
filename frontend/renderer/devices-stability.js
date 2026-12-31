@@ -10,7 +10,7 @@
         async load() {
             if (!window.api?.listDevices) return;
             try {
-                this.devices = await window.api.listDevices() || [];
+                this.devices = await window.api.listDevices() ?? this.devices;
                 this.render();
             } catch (e) {}
         },
@@ -25,7 +25,8 @@
                 vendor: entry.vendor && entry.vendor !== 'Unknown' ? entry.vendor : '',
                 group: '局域网发现',
                 notes: ''
-            }).then(() => {
+            }).then(saved => {
+                if (!saved) return;
                 showToast(`已收藏设备 ${entry.ip}`, 'success', 2000);
                 this.load();
             }).catch(e => showToast(`收藏失败: ${e.message}`, 'error'));
@@ -66,7 +67,7 @@
                 group: (document.getElementById('dev-group')?.value || '').trim() || '默认分组',
                 notes: (document.getElementById('dev-notes')?.value || '').trim()
             };
-            await window.api.saveDevice(payload);
+            if (!await window.api.saveDevice(payload)) return;
             this.resetForm();
             await this.load();
             showToast(`已保存设备: ${payload.name}`, 'success');
@@ -74,7 +75,7 @@
 
         async remove(id) {
             const { showToast } = getCore();
-            await window.api.deleteDevice(id);
+            if (!await window.api.deleteDevice(id)) return;
             await this.load();
             showToast('已删除收藏设备', 'info', 1800);
         },
@@ -368,7 +369,7 @@
                 };
             });
             const overallAvail = totalSent > 0 ? ((totalOk / totalSent) * 100).toFixed(2) : '0';
-            await window.api.saveTestHistory({
+            const saved = await window.api.saveTestHistory({
                 category: '稳定性监控',
                 title: `稳定性监控 (${this.targets.join(', ')})`,
                 passed: totalOutages === 0 && Number(overallAvail) >= 99,
@@ -378,6 +379,7 @@
                 steps,
                 logs: this.events.map(e => `[${e.time}] [${e.type}] ${e.message}`)
             });
+            if (!saved) return;
             window.TestHistoryModule?.load();
             showToast('已保存到本地测试报告库', 'success');
         },

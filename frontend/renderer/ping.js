@@ -7,6 +7,7 @@
 const PingModule = {
     samples: [],
     sampleTimes: [],
+    runConfig: null,
     lastChartPush: 0,
     multiOrder: [],
     multiStats: new Map(),
@@ -136,15 +137,22 @@ const PingModule = {
         const pktEl = document.getElementById('ping-packets');
         if (pktEl) {
             const now = Date.now();
-            while (this.sampleTimes.length && now - this.sampleTimes[0] > 2000) this.sampleTimes.shift();
-            const recent = this.sampleTimes.filter(t => now - t <= 1000).length;
+            this.trimSampleTimes(now);
+            const recent = this.sampleTimes.length;
             const rateText = StateManager.isPinging && recent > 0 ? ` · ~${recent} 包/秒` : '';
             pktEl.textContent = `收 ${s.count} / 发 ${s.sent}${rateText}`;
         }
     },
 
+    trimSampleTimes(now) {
+        let expired = 0;
+        while (expired < this.sampleTimes.length && now - this.sampleTimes[expired] > 1000) expired++;
+        if (expired) this.sampleTimes.splice(0, expired);
+    },
+
     setRunning(running) {
         StateManager.isPinging = Boolean(running);
+        if (!running) this.renderStats();
         const btn = document.getElementById('btn-ping');
         if (btn) {
             btn.textContent = running ? '停止测试' : '开始测试';
@@ -163,6 +171,7 @@ const PingModule = {
             };
             if (!config.target) { showToast('请输入 Ping 目标地址', 'warning'); return; }
             Prefs.save({ pingTarget: config.target, pingInterval: config.interval });
+            this.runConfig = config;
             this.resetStats();
             window.api.startPing(config);
             this.setRunning(true);
@@ -213,7 +222,6 @@ const PingModule = {
         if (sample.runId !== undefined && this.activeRunId !== null && this.activeRunId !== undefined && sample.runId !== this.activeRunId) return;
         const stats = StateManager.pingStats;
         const chart = StateManager.charts.ping;
-        const label = new Date(sample.timestamp || Date.now()).toLocaleTimeString();
 
         if (sample.status === 'missing_cmd') {
             showToast(sample.error || '系统缺少 ping 命令', 'error', 4000);
@@ -222,10 +230,15 @@ const PingModule = {
 
         stats.sent += 1;
         const now = Date.now();
+        // 窗口最小化时动画帧会暂停，不能依赖渲染回调清理包速率样本。
         this.sampleTimes.push(now);
         // 高频快 Ping 时曲线按 50ms 采样一次，避免 50 个点只覆盖几十毫秒。
         const pushChart = now - (this.lastChartPush || 0) >= 50;
-        if (pushChart) this.lastChartPush = now;
+        if (pushChart) {
+            this.lastChartPush = now;
+            this.trimSampleTimes(now);
+        }
+        const seq = sample.seq ?? stats.sent;
         if (sample.status === 'ok' && sample.rtt !== null && Number.isFinite(sample.rtt)) {
             const ms = Number(sample.rtt);
             stats.count += 1;
@@ -239,24 +252,22 @@ const PingModule = {
             stats.last = ms;
             stats.rttValues.push(ms);
             if (stats.rttValues.length > 500) stats.rttValues.shift();
-            this.samples.push({ seq: stats.sent, time: sample.timestamp, status: 'OK', rttMs: ms });
-            if (chart && pushChart) {
-                chart.data.labels.push(label);
-                chart.data.datasets[0].data.push(ms);
-            }
+            this.samples.push({ seq, time: sample.timestamp, status: 'OK', rttMs: ms });
         } else {
             stats.lost += 1;
-            this.samples.push({ seq: stats.sent, time: sample.timestamp, status: String(sample.status || 'TIMEOUT').toUpperCase(), rttMs: '' });
-            // 超时或不可达时压入 null，使折线图渲染可见断点
-            if (chart && pushChart) {
-                chart.data.labels.push(label);
-                chart.data.datasets[0].data.push(null);
-            }
+            this.samples.push({ seq, time: sample.timestamp, status: String(sample.status || 'TIMEOUT').toUpperCase(), rttMs: '' });
         }
         if (this.samples.length > 1000) this.samples.shift();
-        if (chart && chart.data.labels.length > CONFIG.PING_MAX_POINTS) {
-            chart.data.labels.shift();
-            chart.data.datasets[0].data.shift();
+        if (!pushChart) return;
+        if (chart) {
+            const label = new Date(sample.timestamp || now).toLocaleTimeString();
+            const point = this.samples[this.samples.length - 1];
+            chart.data.labels.push(label);
+            chart.data.datasets[0].data.push(point.rttMs === '' ? null : point.rttMs);
+            if (chart.data.labels.length > CONFIG.PING_MAX_POINTS) {
+                chart.data.labels.shift();
+                chart.data.datasets[0].data.shift();
+            }
         }
         this.schedulePingPaint();
     },
@@ -264,27 +275,28 @@ const PingModule = {
     async saveToHistory() {
         const s = StateManager.pingStats;
         if (!s.sent) { showToast('暂无 Ping 统计可保存', 'warning'); return; }
-        const target = document.getElementById('ping-target')?.value.trim() || 'ping';
+        const target = this.runConfig?.target || document.getElementById('ping-target')?.value.trim() || 'ping';
         const avg = s.count > 0 ? (s.sum / s.count).toFixed(1) : '-';
         const p95Val = calcPercentile(s.rttValues, 95);
         const p95 = p95Val !== null ? p95Val.toFixed(1) : '-';
         const jitter = s.jitterCount > 0 ? (s.jitterSum / s.jitterCount).toFixed(1) : '0.0';
         const lossPct = ((s.lost / s.sent) * 100).toFixed(1);
-        await window.api.saveTestHistory({
+        const saved = await window.api.saveTestHistory({
             category: 'Ping',
             title: `Ping ${target}`,
             passed: Number(lossPct) < 5 && s.count > 0,
             summary: `平均 ${avg} ms · P95 ${p95} ms · 抖动 ${jitter} ms · 丢包 ${lossPct}% (${s.count}/${s.sent})`,
-            params: { 目标: target, 包大小: document.getElementById('ping-size')?.value || 32, 间隔秒: document.getElementById('ping-interval')?.value || 1 },
+            params: { 目标: target, 包大小: this.runConfig?.size || 32, 间隔秒: this.runConfig?.interval || 1 },
             metrics: { 平均延迟: `${avg} ms`, P95延迟: `${p95} ms`, 最小最大: s.count ? `${s.min.toFixed(1)} / ${s.max.toFixed(1)} ms` : '-', 抖动: `${jitter} ms`, 丢包率: `${lossPct}%` }
         });
+        if (!saved) return;
         window.TestHistoryModule?.load();
         showToast('已保存到测试历史报告库', 'success');
     },
 
     exportCsv() {
         if (!this.samples.length) { showToast('暂无 Ping 采样数据可导出', 'warning', 2000); return; }
-        const target = document.getElementById('ping-target')?.value.trim() || 'ping';
+        const target = this.runConfig?.target || document.getElementById('ping-target')?.value.trim() || 'ping';
         const rows = [['Seq', 'Timestamp', 'Target', 'Status', 'RTT_ms']];
         this.samples.forEach(s => rows.push([s.seq, s.time, target, s.status, s.rttMs]));
         const csv = '\uFEFF' + rows.map(r => r.map(csvCell).join(',')).join('\n');

@@ -51,7 +51,7 @@ const FileTransferModule = {
     async loadHistory() {
         if (!window.api?.listTransferHistory) return;
         try {
-            this.history = await window.api.listTransferHistory() || [];
+            this.history = await window.api.listTransferHistory() ?? this.history;
             this.renderHistory();
         } catch (e) {}
     },
@@ -380,8 +380,8 @@ const FileTransferModule = {
     },
 
     async clearHistory() {
+        if (!await window.api?.clearTransferHistory?.()) return;
         this.history = [];
-        await window.api?.clearTransferHistory?.();
         this.renderHistory();
     },
 

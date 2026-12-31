@@ -30,6 +30,16 @@
     listeners.clear();
   }
 
+  // 存储命令成功时始终返回对象或数组；失败时保留界面现状。
+  async function invokeStore(command, args) {
+    try {
+      return await invoke(command, args);
+    } catch (error) {
+      window.NTT?.showToast?.(`本地存储失败：${error}`, 'error', 5000);
+      return null;
+    }
+  }
+
   window.api = {
     // ==================== 1. 系统网络信息与网卡监控 ====================
     getVersion: () => invoke('app_version'),
@@ -147,18 +157,18 @@
     generateHtmlReport: (record) => invoke('tool_html_report', { record }),
 
     // ==================== 8. 本地持久化存储 ====================
-    listDevices: () => invoke('store_devices_list'),
-    saveDevice: (device) => invoke('store_devices_save', { device }),
-    deleteDevice: (id) => invoke('store_devices_delete', { id }),
-    listTransferHistory: () => invoke('store_transfer_history_list'),
-    clearTransferHistory: () => invoke('store_transfer_history_clear'),
-    listTestHistory: () => invoke('store_test_history_list'),
-    saveTestHistory: (record) => invoke('store_test_history_save', { record }),
-    deleteTestHistory: (id) => invoke('store_test_history_delete', { id }),
-    clearTestHistory: () => invoke('store_test_history_clear'),
-    listSuites: () => invoke('store_suites_list'),
-    saveSuite: (suite) => invoke('store_suites_save', { suite }),
-    deleteSuite: (id) => invoke('store_suites_delete', { id }),
+    listDevices: () => invokeStore('store_devices_list'),
+    saveDevice: (device) => invokeStore('store_devices_save', { device }),
+    deleteDevice: (id) => invokeStore('store_devices_delete', { id }),
+    listTransferHistory: () => invokeStore('store_transfer_history_list'),
+    clearTransferHistory: () => invokeStore('store_transfer_history_clear'),
+    listTestHistory: () => invokeStore('store_test_history_list'),
+    saveTestHistory: (record) => invokeStore('store_test_history_save', { record }),
+    deleteTestHistory: (id) => invokeStore('store_test_history_delete', { id }),
+    clearTestHistory: () => invokeStore('store_test_history_clear'),
+    listSuites: () => invokeStore('store_suites_list'),
+    saveSuite: (suite) => invokeStore('store_suites_save', { suite }),
+    deleteSuite: (id) => invokeStore('store_suites_delete', { id }),
 
     // ==================== 9. 自动化测试 ====================
     runAutomationSuite: (suite) => invoke('auto_run', { suite }),

@@ -662,3 +662,46 @@ async fn byte_line_reader_splits_cr_lf_and_handles_non_utf8() {
     assert_eq!(reader2.next_line().await.unwrap().as_deref(), Some("c"));
     assert_eq!(reader2.next_line().await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn byte_line_reader_preserves_split_crlf_and_empty_lines() {
+    use nettesttool_rs_lib::util::ByteLineReader;
+    let prefix = "x".repeat(4095);
+    let data = format!("{prefix}\r\n\nnext\rfinal");
+    for split_cr in [true, false] {
+        let mut reader = ByteLineReader::new(data.as_bytes(), split_cr);
+        assert_eq!(reader.next_line().await.unwrap().unwrap(), prefix);
+        assert_eq!(reader.next_line().await.unwrap().as_deref(), Some(""));
+        if split_cr {
+            assert_eq!(reader.next_line().await.unwrap().as_deref(), Some("next"));
+            assert_eq!(reader.next_line().await.unwrap().as_deref(), Some("final"));
+        } else {
+            assert_eq!(
+                reader.next_line().await.unwrap().as_deref(),
+                Some("next\rfinal")
+            );
+        }
+        assert_eq!(reader.next_line().await.unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn byte_line_reader_resumes_after_cancelled_read() {
+    use nettesttool_rs_lib::util::ByteLineReader;
+    use tokio::io::AsyncWriteExt;
+    let (mut tx, rx) = tokio::io::duplex(128);
+    let mut reader = ByteLineReader::new(rx, true);
+    tx.write_all(b"part").await.unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(10), reader.next_line())
+            .await
+            .is_err()
+    );
+    tx.write_all(b"ial\r").await.unwrap();
+    assert_eq!(
+        reader.next_line().await.unwrap().as_deref(),
+        Some("partial")
+    );
+    tx.write_all(b"\nend\n").await.unwrap();
+    assert_eq!(reader.next_line().await.unwrap().as_deref(), Some("end"));
+}

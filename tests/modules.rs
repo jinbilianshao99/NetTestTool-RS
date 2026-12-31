@@ -220,20 +220,24 @@ fn storage_persists_across_restarts() {
     let s1 = Storage::new(dir.path().to_path_buf());
 
     // 设备收藏库：新增 + 同 IP 去重更新 + 删除
-    let d1 = s1.save_device(&json!({
-        "name": "Core Switch",
-        "ip": "192.168.1.1",
-        "mac": "aa:bb:cc:dd:ee:ff",
-        "group": "机房"
-    }));
+    let d1 = s1
+        .save_device(&json!({
+            "name": "Core Switch",
+            "ip": "192.168.1.1",
+            "mac": "aa:bb:cc:dd:ee:ff",
+            "group": "机房"
+        }))
+        .unwrap();
     let d1_id = d1["id"].as_str().unwrap().to_string();
-    let d1_dup = s1.save_device(&json!({
-        "name": "Core Switch Updated",
-        "ip": "192.168.1.1",
-        "group": "核心层"
-    }));
+    let d1_dup = s1
+        .save_device(&json!({
+            "name": "Core Switch Updated",
+            "ip": "192.168.1.1",
+            "group": "核心层"
+        }))
+        .unwrap();
     assert_eq!(d1_dup["id"].as_str().unwrap(), d1_id);
-    assert_eq!(s1.list_devices().as_array().unwrap().len(), 1);
+    assert_eq!(s1.list_devices().unwrap().as_array().unwrap().len(), 1);
 
     // 传输历史
     s1.append_transfer_history(&json!({
@@ -242,54 +246,161 @@ fn storage_persists_across_restarts() {
         "fileSize": 1024,
         "ok": true,
         "protocol": "TCP"
-    }));
+    }))
+    .unwrap();
 
     // 测试历史：取消态强制 passed=false, verdict=CANCELLED
-    let r_cancel = s1.append_test_history(&json!({
-        "title": "中断测试",
-        "cancelled": true,
-        "passed": true
-    }));
+    let r_cancel = s1
+        .append_test_history(&json!({
+            "title": "中断测试", "verdict": "PASS", "status": "completed",
+            "cancelled": true,
+            "passed": true
+        }))
+        .unwrap();
     assert_eq!(r_cancel["passed"], false);
     assert_eq!(r_cancel["verdict"], "CANCELLED");
+    assert_eq!(r_cancel["status"], "cancelled");
 
     // 自动化方案：默认内置 + 自定义保存
-    assert!(!s1.list_suites().as_array().unwrap().is_empty());
-    let custom = s1.save_suite(&json!({
-        "name": "自定义巡检",
-        "repeat": 2,
-        "steps": [{ "type": "port", "target": "127.0.0.1", "port": 80 }]
-    }));
+    assert!(!s1.list_suites().unwrap().as_array().unwrap().is_empty());
+    let custom = s1
+        .save_suite(&json!({
+            "name": "自定义巡检",
+            "repeat": 2,
+            "steps": [{ "type": "port", "target": "127.0.0.1", "port": 80 }]
+        }))
+        .unwrap();
     let custom_id = custom["id"].as_str().unwrap().to_string();
 
     // 重新构造 Storage 实例验证真正落盘持久化
     let s2 = Storage::new(dir.path().to_path_buf());
-    assert_eq!(s2.list_devices()[0]["name"], "Core Switch Updated");
-    assert_eq!(s2.list_devices()[0]["group"], "核心层");
-    assert_eq!(s2.list_transfer_history()[0]["fileName"], "demo.bin");
-    assert_eq!(s2.list_test_history()[0]["verdict"], "CANCELLED");
+    assert_eq!(s2.list_devices().unwrap()[0]["name"], "Core Switch Updated");
+    assert_eq!(s2.list_devices().unwrap()[0]["group"], "核心层");
+    assert_eq!(
+        s2.list_transfer_history().unwrap()[0]["fileName"],
+        "demo.bin"
+    );
+    assert_eq!(s2.list_test_history().unwrap()[0]["verdict"], "CANCELLED");
     assert!(
         s2.list_suites()
+            .unwrap()
             .as_array()
             .unwrap()
             .iter()
             .any(|s| s["id"] == custom_id)
     );
 
-    s2.delete_device(&d1_id);
-    assert!(s2.list_devices().as_array().unwrap().is_empty());
-    s2.clear_transfer_history();
-    assert!(s2.list_transfer_history().as_array().unwrap().is_empty());
-    s2.delete_test_history(r_cancel["id"].as_str().unwrap());
-    assert!(s2.list_test_history().as_array().unwrap().is_empty());
-    s2.delete_suite(&custom_id);
+    s2.delete_device(&d1_id).unwrap();
+    assert!(s2.list_devices().unwrap().as_array().unwrap().is_empty());
+    s2.clear_transfer_history().unwrap();
+    assert!(
+        s2.list_transfer_history()
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    s2.delete_test_history(r_cancel["id"].as_str().unwrap())
+        .unwrap();
+    assert!(
+        s2.list_test_history()
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    s2.delete_suite(&custom_id).unwrap();
     assert!(
         !s2.list_suites()
+            .unwrap()
             .as_array()
             .unwrap()
             .iter()
             .any(|s| s["id"] == custom_id)
     );
+}
+
+#[test]
+fn storage_does_not_count_unknown_or_failed_reports_as_passed() {
+    let dir = TempDir::new("verdict");
+    let store = Storage::new(dir.path().to_path_buf());
+    let unknown = store
+        .append_test_history(&json!({"verdict": "UNKNOWN"}))
+        .unwrap();
+    assert_eq!(unknown["passed"], false);
+    assert_eq!(unknown["verdict"], "UNKNOWN");
+    let failed = store
+        .append_test_history(&json!({"status": "failed", "passed": true}))
+        .unwrap();
+    assert_eq!(failed["passed"], false);
+    assert_eq!(failed["verdict"], "FAIL");
+}
+
+#[test]
+fn storage_keeps_concurrent_appends_on_disk() {
+    let dir = TempDir::new("concurrent");
+    let store = Storage::new(dir.path().to_path_buf());
+    let barrier = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for worker in 0..8 {
+            let store = store.clone();
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                for i in 0..8 {
+                    store
+                        .append_transfer_history(&json!({"id": format!("{worker}-{i}")}))
+                        .unwrap();
+                }
+            });
+        }
+    });
+    let disk = Storage::new(dir.path().to_path_buf())
+        .list_transfer_history()
+        .unwrap();
+    assert_eq!(disk, store.list_transfer_history().unwrap());
+    let ids: std::collections::HashSet<_> = disk
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 64);
+}
+
+#[test]
+fn storage_failed_commit_invalidates_cache_and_cleans_temp_file() {
+    let dir = TempDir::new("failed-commit");
+    let store = Storage::new(dir.path().to_path_buf());
+    let original = store
+        .append_test_history(&json!({"title": "原记录"}))
+        .unwrap();
+    let path = PathBuf::from(store.data_dir()).join("test-history.json");
+    let backup = dir.path().join("backup.json");
+    std::fs::rename(&path, &backup).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(
+        store
+            .append_test_history(&json!({"title": "失败记录"}))
+            .is_err()
+    );
+    assert_eq!(std::fs::read_dir(store.data_dir()).unwrap().count(), 1);
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(backup, path).unwrap();
+    assert_eq!(store.list_test_history().unwrap(), json!([original]));
+}
+
+#[test]
+fn storage_preserves_unreadable_json() {
+    let dir = TempDir::new("corrupt");
+    let store = Storage::new(dir.path().to_path_buf());
+    std::fs::create_dir_all(store.data_dir()).unwrap();
+    let path = PathBuf::from(store.data_dir()).join("devices.json");
+    for raw in ["[", "{}"] {
+        std::fs::write(&path, raw).unwrap();
+        assert!(store.save_device(&json!({"ip":"127.0.0.1"})).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    }
 }
 
 #[test]
@@ -540,6 +651,17 @@ async fn ping_fast_sustained_stress() {
     );
     let samples = h.sink.of("ping-sample");
     assert_eq!(samples.len(), 1000, "应产生 1000 个 ping-sample");
+    let mut sequences: Vec<_> = samples.iter().map(|s| s["seq"].as_i64().unwrap()).collect();
+    sequences.sort_unstable();
+    assert_eq!(sequences, (1..=1000).collect::<Vec<_>>());
+    assert_eq!(
+        h.sink
+            .of("ping-reply")
+            .iter()
+            .filter(|r| r.as_str().unwrap_or("").contains("已发 1000 "))
+            .count(),
+        1
+    );
     let ok = samples.iter().filter(|s| s["ok"] == true).count();
     assert!(ok >= 990, "回环 1000 包应至少 990 成功，实际 {ok}");
 }
@@ -796,6 +918,7 @@ async fn transfer_tcp_v2_happy_path_and_history() {
             .ctx
             .storage()
             .list_transfer_history()
+            .unwrap()
             .as_array()
             .unwrap()
             .is_empty()
@@ -806,6 +929,7 @@ async fn transfer_tcp_v2_happy_path_and_history() {
             .ctx
             .storage()
             .list_transfer_history()
+            .unwrap()
             .as_array()
             .unwrap()
             .is_empty()
@@ -1783,7 +1907,7 @@ async fn automation_strict_port_closed_verdict_and_persistence() {
     assert_eq!(report["passed"], false);
 
     // 持久化到 test-history.json
-    let hist = h.state.ctx.storage().list_test_history();
+    let hist = h.state.ctx.storage().list_test_history().unwrap();
     assert_eq!(hist.as_array().unwrap().len(), 1);
     assert!(
         hist[0]["title"]

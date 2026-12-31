@@ -96,8 +96,13 @@ impl Ctx {
     /// 发送事件到前端或测试收集器。
     pub fn emit<T: Serialize>(&self, channel: &str, payload: T) {
         if let Ok(value) = serde_json::to_value(payload) {
-            self.sink.emit(channel, value);
+            self.emit_value(channel, value);
         }
+    }
+
+    /// 已组装的 JSON 直接交给事件接收器，避免再次遍历和分配。
+    pub(crate) fn emit_value(&self, channel: &str, value: Value) {
+        self.sink.emit(channel, value);
     }
 
     /// 运行时。

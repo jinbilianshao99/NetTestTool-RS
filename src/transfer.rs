@@ -149,8 +149,12 @@ impl TransferModule {
     }
 
     fn record_history(&self, entry: Value) {
-        let saved = self.ctx.storage().append_transfer_history(&entry);
-        self.ctx.emit("transfer-history-updated", saved);
+        match self.ctx.storage().append_transfer_history(&entry) {
+            Ok(saved) => self.ctx.emit("transfer-history-updated", saved),
+            Err(e) => self
+                .ctx
+                .emit("transfer-log", format!("传输历史保存失败：{e}")),
+        }
     }
 
     /// 响应接收确认请求。

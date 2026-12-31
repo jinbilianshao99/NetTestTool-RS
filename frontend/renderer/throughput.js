@@ -373,7 +373,7 @@ const ThroughputModule = {
         };
         if (this.stats.txAvgMbps !== null) metrics['发送速率(TX)'] = `${Number(this.stats.txAvgMbps).toFixed(2)} Mbps`;
         if (this.stats.rxAvgMbps !== null) metrics['接收速率(RX)'] = `${Number(this.stats.rxAvgMbps).toFixed(2)} Mbps`;
-        await window.api.saveTestHistory({
+        const saved = await window.api.saveTestHistory({
             category: '吞吐量测试',
             title: `iPerf2 吞吐量 (${target})`,
             passed: Number(avg) > 0,
@@ -381,6 +381,7 @@ const ThroughputModule = {
             params: { 目标: target, 模式: StateManager.tpMode },
             metrics
         });
+        if (!saved) return;
         window.TestHistoryModule?.load();
         showToast('测速结果已保存到测试历史报告库', 'success');
     }

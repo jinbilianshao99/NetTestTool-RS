@@ -5,6 +5,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::{StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
 use surge_ping::{Client, Config as SurgeConfig, ICMP, PingIdentifier, PingSequence, SurgeError};
 use tokio_util::sync::CancellationToken;
@@ -162,10 +163,11 @@ impl PingModule {
                 "rtt": Value::Null, "subMs": false, "error": "已取消",
             });
         }
-        let payload = vec![0u8; bytes.clamp(1, 65_000) as usize];
+        static PAYLOAD: [u8; 65_500] = [0; 65_500];
+        let payload = &PAYLOAD[..bytes.clamp(1, 65_500) as usize];
         let mut pinger = client.pinger(ip, PingIdentifier(ident)).await;
         pinger.timeout(Duration::from_millis(timeout_ms.max(1)));
-        let ping_fut = pinger.ping(PingSequence(seq), &payload);
+        let ping_fut = pinger.ping(PingSequence(seq), payload);
         let outcome = match cancel {
             Some(tok) => tokio::select! {
                 _ = tok.cancelled() => {
@@ -426,7 +428,7 @@ impl PingModule {
         self.stop_stability_with(false);
     }
 
-    /// 启动单目标 Ping（原生 ICMP 快 Ping，支持 10ms 级间隔）。
+    /// 启动单目标 Ping（原生 ICMP 快 Ping，支持 1ms 级间隔）。
     pub fn start(&self, config: &Value) {
         self.stop_state(&self.single, "ping-status", false, "stopped");
         let target = config
@@ -517,12 +519,11 @@ impl PingModule {
         });
     }
 
-    fn emit_ping_sample(&self, run_id: u64, seq: i64, res: &Value) {
-        let mut sample = res.clone();
+    fn emit_ping_sample(&self, run_id: u64, seq: i64, mut sample: Value) {
         sample["runId"] = json!(run_id);
         sample["seq"] = json!(seq);
         sample["timestamp"] = json!(now_iso());
-        self.ctx.emit("ping-sample", sample);
+        self.ctx.emit_value("ping-sample", sample);
     }
 
     fn emit_ping_reply(&self, target: &str, bytes: i64, res: &Value) {
@@ -564,8 +565,8 @@ impl PingModule {
     }
 
     fn emit_ping_result(&self, target: &str, bytes: i64, run_id: u64, seq: i64, res: Value) {
-        self.emit_ping_sample(run_id, seq, &res);
         self.emit_ping_reply(target, bytes, &res);
+        self.emit_ping_sample(run_id, seq, res);
     }
 
     /// 原生 ICMP 高频循环：按间隔发包，多个探测在途并发等待回包。
@@ -582,118 +583,60 @@ impl PingModule {
         token: CancellationToken,
     ) {
         let ident = Self::ping_ident();
-        let mut set: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
+        let client = &client;
+        let mut pending = FuturesUnordered::new();
         let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms.max(1)));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // 限制在途探测数量，避免极短间隔叠加超时导致任务无界增长。
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(512));
-        // 高频模式（<50ms）不逐包输出日志，改为每秒汇总，避免 IPC 与日志刷屏。
         let fast_mode = interval_ms < 50;
-        let summary = Arc::new(Mutex::new(FastSummary::default()));
-        let mut summary_ticker = tokio::time::interval(Duration::from_secs(1));
-        summary_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        summary_ticker.tick().await;
-        let mut sent: i64 = 0;
+        let mut summary = FastSummary::default();
+        let mut last_summary = tokio::time::Instant::now();
+        let mut reported = 0;
+        let mut sent = 0i64;
         loop {
-            if token.is_cancelled() {
+            let sending = max_count == 0 || sent < max_count;
+            if !sending && pending.is_empty() {
                 break;
             }
-            if max_count > 0 && sent >= max_count {
-                break;
-            }
-            while set.try_join_next().is_some() {}
-            let permit = tokio::select! {
-                _ = token.cancelled() => break,
-                p = semaphore.clone().acquire_owned() => match p {
-                    Ok(p) => p,
-                    Err(_) => break,
-                },
-            };
+            // 只有发包定时器能增加序号。达到在途上限时继续收包，取消时统一释放所有等待。
             tokio::select! {
-                _ = token.cancelled() => break,
-                _ = ticker.tick() => {}
-                _ = summary_ticker.tick(), if fast_mode => {
-                    let snapshot = {
-                        let s = summary.lock().unwrap_or_else(|e| e.into_inner());
-                        (s.total, s.ok, s.lost, s.sum, s.last)
-                    };
-                    if snapshot.0 > 0 {
-                        let s = FastSummary {
-                            total: snapshot.0,
-                            ok: snapshot.1,
-                            lost: snapshot.2,
-                            sum: snapshot.3,
-                            last: snapshot.4,
-                        };
-                        self.ctx.emit("ping-reply", format_fast_summary(target, &s));
+                biased;
+                _ = token.cancelled() => return,
+                _ = ticker.tick(), if sending && pending.len() < 512 => {
+                    sent += 1;
+                    let seq = sent;
+                    pending.push(async move {
+                        let res = Self::native_probe(
+                            client, ip, target, bytes, 3000, seq as u16, ident, None,
+                        ).await;
+                        (seq, res)
+                    });
+                }
+                Some((seq, res)) = pending.next(), if !pending.is_empty() => {
+                    if !fast_mode {
+                        self.emit_ping_result(target, bytes, run_id, seq, res);
+                        continue;
+                    }
+                    summary.total += 1;
+                    if res["ok"] == true {
+                        summary.ok += 1;
+                        summary.last = res["rtt"].as_f64();
+                        summary.sum += summary.last.unwrap_or_default();
+                    } else {
+                        summary.lost += 1;
+                    }
+                    self.emit_ping_sample(run_id, seq, res);
+                    if last_summary.elapsed() >= Duration::from_secs(1) {
+                        self.ctx.emit("ping-reply", format_fast_summary(target, &summary));
+                        last_summary = tokio::time::Instant::now();
+                        reported = summary.total;
                     }
                 }
             }
-            if token.is_cancelled() {
-                break;
-            }
-            sent += 1;
-            let seq = sent;
-            let module = self.clone();
-            let token_inner = token.clone();
-            let client_inner = client.clone();
-            let target_owned = target.to_string();
-            let summary_inner = summary.clone();
-            set.spawn(async move {
-                let _permit = permit;
-                let res = PingModule::native_probe(
-                    &client_inner,
-                    ip,
-                    &target_owned,
-                    bytes,
-                    3000,
-                    (seq & 0xFFFF) as u16,
-                    ident,
-                    Some(&token_inner),
-                )
-                .await;
-                if token_inner.is_cancelled() {
-                    return;
-                }
-                if fast_mode {
-                    let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                    let rtt = res.get("rtt").and_then(Value::as_f64);
-                    {
-                        let mut s = summary_inner.lock().unwrap_or_else(|e| e.into_inner());
-                        s.total += 1;
-                        if ok {
-                            s.ok += 1;
-                            s.sum += rtt.unwrap_or(0.0);
-                            if let Some(v) = rtt {
-                                s.last = Some(v);
-                            }
-                        } else {
-                            s.lost += 1;
-                        }
-                    }
-                    module.emit_ping_sample(run_id, seq, &res);
-                } else {
-                    module.emit_ping_result(&target_owned, bytes, run_id, seq, res);
-                }
-            });
         }
-        while set.join_next().await.is_some() {}
         if !token.is_cancelled() {
-            if fast_mode {
-                let snapshot = {
-                    let s = summary.lock().unwrap_or_else(|e| e.into_inner());
-                    (s.total, s.ok, s.lost, s.sum, s.last)
-                };
-                if snapshot.0 > 0 {
-                    let s = FastSummary {
-                        total: snapshot.0,
-                        ok: snapshot.1,
-                        lost: snapshot.2,
-                        sum: snapshot.3,
-                        last: snapshot.4,
-                    };
-                    self.ctx.emit("ping-reply", format_fast_summary(target, &s));
-                }
+            if summary.total > reported {
+                self.ctx
+                    .emit("ping-reply", format_fast_summary(target, &summary));
             }
             self.finish_single(run_id, &token, "completed");
         }

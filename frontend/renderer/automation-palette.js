@@ -24,7 +24,7 @@
         async loadSuites() {
             if (!window.api?.listSuites) return;
             try {
-                this.suites = await window.api.listSuites() || [];
+                this.suites = await window.api.listSuites() ?? this.suites;
                 this.renderSuiteSelector();
                 if (this.suites.length) {
                     this.selectSuiteById(this.suites[0].id);
@@ -116,6 +116,7 @@
                 repeat,
                 steps: this.currentSuite.steps
             });
+            if (!saved) return;
             this.currentSuite = saved;
             await this.loadSuites();
             this.selectSuiteById(saved.id);
@@ -235,6 +236,10 @@
                             ? 'progress-bar-fill'
                             : (status.report.passed ? 'progress-bar-fill done' : 'progress-bar-fill error');
                     }
+                    if (status.storageError) {
+                        showToast(`报告未保存，可手动导出：${status.storageError}`, 'error', 5000);
+                        return;
+                    }
                     TestHistoryModule.load();
                     showToast(
                         status.message || (isCancelled ? '自动化测试已取消' : '自动化测试完成'),
@@ -294,7 +299,7 @@
         async load() {
             if (!window.api?.listTestHistory) return;
             try {
-                this.records = await window.api.listTestHistory() || [];
+                this.records = await window.api.listTestHistory() ?? this.records;
                 this.render();
             } catch (e) {}
         },
@@ -403,13 +408,13 @@
         },
 
         async deleteOne(id) {
-            await window.api.deleteTestHistory(id);
+            if (!await window.api.deleteTestHistory(id)) return;
             await this.load();
         },
 
         async clearAll() {
             const { showToast } = getCore();
-            await window.api.clearTestHistory();
+            if (!await window.api.clearTestHistory()) return;
             await this.load();
             showToast('已清空测试历史库', 'info');
         }

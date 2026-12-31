@@ -510,12 +510,12 @@ pub fn tool_html_report(record: Option<Value>) -> Value {
 // ==================== 本地存储 ====================
 
 #[tauri::command]
-pub fn store_devices_list(state: State<'_, AppState>) -> Value {
+pub fn store_devices_list(state: State<'_, AppState>) -> CmdResult<Value> {
     state.ctx.storage().list_devices()
 }
 
 #[tauri::command]
-pub fn store_devices_save(state: State<'_, AppState>, device: Option<Value>) -> Value {
+pub fn store_devices_save(state: State<'_, AppState>, device: Option<Value>) -> CmdResult<Value> {
     state
         .ctx
         .storage()
@@ -523,7 +523,7 @@ pub fn store_devices_save(state: State<'_, AppState>, device: Option<Value>) -> 
 }
 
 #[tauri::command]
-pub fn store_devices_delete(state: State<'_, AppState>, id: Option<String>) -> Value {
+pub fn store_devices_delete(state: State<'_, AppState>, id: Option<String>) -> CmdResult<Value> {
     state
         .ctx
         .storage()
@@ -531,22 +531,25 @@ pub fn store_devices_delete(state: State<'_, AppState>, id: Option<String>) -> V
 }
 
 #[tauri::command]
-pub fn store_transfer_history_list(state: State<'_, AppState>) -> Value {
+pub fn store_transfer_history_list(state: State<'_, AppState>) -> CmdResult<Value> {
     state.ctx.storage().list_transfer_history()
 }
 
 #[tauri::command]
-pub fn store_transfer_history_clear(state: State<'_, AppState>) -> Value {
+pub fn store_transfer_history_clear(state: State<'_, AppState>) -> CmdResult<Value> {
     state.ctx.storage().clear_transfer_history()
 }
 
 #[tauri::command]
-pub fn store_test_history_list(state: State<'_, AppState>) -> Value {
+pub fn store_test_history_list(state: State<'_, AppState>) -> CmdResult<Value> {
     state.ctx.storage().list_test_history()
 }
 
 #[tauri::command]
-pub fn store_test_history_save(state: State<'_, AppState>, record: Option<Value>) -> Value {
+pub fn store_test_history_save(
+    state: State<'_, AppState>,
+    record: Option<Value>,
+) -> CmdResult<Value> {
     state
         .ctx
         .storage()
@@ -554,7 +557,10 @@ pub fn store_test_history_save(state: State<'_, AppState>, record: Option<Value>
 }
 
 #[tauri::command]
-pub fn store_test_history_delete(state: State<'_, AppState>, id: Option<String>) -> Value {
+pub fn store_test_history_delete(
+    state: State<'_, AppState>,
+    id: Option<String>,
+) -> CmdResult<Value> {
     state
         .ctx
         .storage()
@@ -562,17 +568,17 @@ pub fn store_test_history_delete(state: State<'_, AppState>, id: Option<String>)
 }
 
 #[tauri::command]
-pub fn store_test_history_clear(state: State<'_, AppState>) -> Value {
+pub fn store_test_history_clear(state: State<'_, AppState>) -> CmdResult<Value> {
     state.ctx.storage().clear_test_history()
 }
 
 #[tauri::command]
-pub fn store_suites_list(state: State<'_, AppState>) -> Value {
+pub fn store_suites_list(state: State<'_, AppState>) -> CmdResult<Value> {
     state.ctx.storage().list_suites()
 }
 
 #[tauri::command]
-pub fn store_suites_save(state: State<'_, AppState>, suite: Option<Value>) -> Value {
+pub fn store_suites_save(state: State<'_, AppState>, suite: Option<Value>) -> CmdResult<Value> {
     state
         .ctx
         .storage()
@@ -580,7 +586,7 @@ pub fn store_suites_save(state: State<'_, AppState>, suite: Option<Value>) -> Va
 }
 
 #[tauri::command]
-pub fn store_suites_delete(state: State<'_, AppState>, id: Option<String>) -> Value {
+pub fn store_suites_delete(state: State<'_, AppState>, id: Option<String>) -> CmdResult<Value> {
     state
         .ctx
         .storage()

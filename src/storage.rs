@@ -1,6 +1,7 @@
 //! 本地持久化存储：设备收藏、传输历史、测试历史与自动化方案。
 
-use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -12,15 +13,96 @@ use crate::util::{make_id, now_iso, now_time};
 #[derive(Clone)]
 pub struct Storage {
     dir: PathBuf,
-    cache: Arc<Mutex<HashMap<String, Value>>>,
+    devices: Arc<JsonList>,
+    transfers: Arc<JsonList>,
+    tests: Arc<JsonList>,
+    suites: Arc<JsonList>,
 }
 
-fn default_suites() -> Value {
-    json!([
+// 同一文件的读、修改和原子提交共用一把锁，不同文件互不阻塞。
+struct JsonList {
+    path: PathBuf,
+    cache: Mutex<Option<Vec<Value>>>,
+}
+
+impl JsonList {
+    fn new(path: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            path,
+            cache: Mutex::new(None),
+        })
+    }
+
+    fn load<'a>(&self, cache: &'a mut Option<Vec<Value>>) -> Result<&'a mut Vec<Value>, String> {
+        if cache.is_none() {
+            let list = match fs::read(&self.path) {
+                Ok(raw) => serde_json::from_slice(&raw)
+                    .map_err(|e| format!("无法解析 {}: {e}", self.path.display()))?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+                Err(e) => return Err(format!("无法读取 {}: {e}", self.path.display())),
+            };
+            *cache = Some(list);
+        }
+        Ok(cache.as_mut().expect("列表已加载"))
+    }
+
+    fn list(&self) -> Result<Value, String> {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(Value::Array(self.load(&mut cache)?.clone()))
+    }
+
+    fn update(&self, edit: impl FnOnce(&mut Vec<Value>) -> Value) -> Result<Value, String> {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let list = self.load(&mut cache)?;
+        let result = edit(list);
+        if let Err(e) = self.persist(list) {
+            // 丢弃未提交的变更，下次从原文件恢复，无需在每次追加前深拷贝全部历史。
+            *cache = None;
+            return Err(format!("无法保存 {}: {e}", self.path.display()));
+        }
+        Ok(result)
+    }
+
+    fn persist(&self, list: &[Value]) -> io::Result<()> {
+        fs::create_dir_all(self.path.parent().expect("存储文件位于 ntt-store"))?;
+        let tmp = self
+            .path
+            .with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let file = File::create_new(&tmp)?;
+        let result = (|| {
+            let mut writer = BufWriter::new(file);
+            serde_json::to_writer(&mut writer, list)?;
+            writer.flush()?;
+            drop(writer);
+            fs::rename(&tmp, &self.path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        result
+    }
+
+    fn delete(&self, id: &str) -> Result<Value, String> {
+        self.update(|list| {
+            list.retain(|item| item.get("id").and_then(Value::as_str) != Some(id));
+            Value::Array(list.clone())
+        })
+    }
+
+    fn clear(&self) -> Result<Value, String> {
+        self.update(|list| {
+            list.clear();
+            json!([])
+        })
+    }
+}
+
+fn default_suites() -> Vec<Value> {
+    vec![json!(
         {
             "id": "builtin-lan-check",
             "name": "基础网络连通性验收",
-            "description": "依次检测 DNS 解析、ICMP 延迟与 HTTP 服务响应，适合日常巡检",
+            "description": "依次检测 ICMP 延迟、TCP 端口与 DNS 解析，适合日常巡检",
             "repeat": 1,
             "steps": [
                 { "id": "s1", "type": "ping", "name": "ICMP 延迟与丢包检测", "target": "127.0.0.1", "count": 3, "maxAvgMs": 50, "maxLossPct": 0 },
@@ -28,7 +110,7 @@ fn default_suites() -> Value {
                 { "id": "s3", "type": "dns", "name": "DNS 解析校验", "target": "example.com", "recordType": "A", "server": "system" }
             ]
         }
-    ])
+    )]
 }
 
 fn value_string(v: Option<&Value>, default: &str) -> String {
@@ -42,9 +124,13 @@ fn value_string(v: Option<&Value>, default: &str) -> String {
 impl Storage {
     /// 新建存储模块。
     pub fn new(base_dir: PathBuf) -> Self {
+        let dir = base_dir.join("ntt-store");
         Self {
-            dir: base_dir.join("ntt-store"),
-            cache: Arc::new(Mutex::new(HashMap::new())),
+            devices: JsonList::new(dir.join("devices.json")),
+            transfers: JsonList::new(dir.join("transfer-history.json")),
+            tests: JsonList::new(dir.join("test-history.json")),
+            suites: JsonList::new(dir.join("automation-suites.json")),
+            dir,
         }
     }
 
@@ -53,69 +139,15 @@ impl Storage {
         self.dir.to_string_lossy().to_string()
     }
 
-    fn ensure_dir(&self) {
-        let _ = std::fs::create_dir_all(&self.dir);
-    }
-
-    fn read_json(&self, file_name: &str, fallback: Value) -> Value {
-        if let Some(v) = self
-            .cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(file_name)
-        {
-            return v.clone();
-        }
-        self.ensure_dir();
-        let path = self.dir.join(file_name);
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return fallback;
-        };
-        let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
-            return fallback;
-        };
-        if parsed.is_null() {
-            return fallback;
-        }
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(file_name.to_string(), parsed.clone());
-        parsed
-    }
-
-    fn write_json(&self, file_name: &str, data: Value) -> Result<(), String> {
-        self.ensure_dir();
-        let path = self.dir.join(file_name);
-        let tmp = self.dir.join(format!(
-            "{file_name}.{}.{}.tmp",
-            std::process::id(),
-            chrono::Utc::now().timestamp_millis()
-        ));
-        let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-        if std::fs::rename(&tmp, &path).is_err() {
-            let _ = std::fs::copy(&tmp, &path);
-            let _ = std::fs::remove_file(&tmp);
-        }
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(file_name.to_string(), data);
-        Ok(())
-    }
-
     // --- 1. 设备收藏库 ---
 
     /// 列出设备。
-    pub fn list_devices(&self) -> Value {
-        let list = self.read_json("devices.json", json!([]));
-        if list.is_array() { list } else { json!([]) }
+    pub fn list_devices(&self) -> Result<Value, String> {
+        self.devices.list()
     }
 
     /// 保存设备（按 id 或 ip 去重）。
-    pub fn save_device(&self, device: &Value) -> Value {
-        let mut list = self.list_devices().as_array().cloned().unwrap_or_default();
+    pub fn save_device(&self, device: &Value) -> Result<Value, String> {
         let now = now_iso();
         let id = device
             .get("id")
@@ -164,57 +196,43 @@ impl Storage {
             .unwrap_or("")
             .to_string();
         let device_id = device.get("id").and_then(Value::as_str).unwrap_or("");
-        let idx = list.iter().position(|d| {
-            let d_id = d.get("id").and_then(Value::as_str).unwrap_or("");
-            let d_ip = d.get("ip").and_then(Value::as_str).unwrap_or("");
-            d_id == clean_id
-                || (!clean_ip.is_empty()
-                    && d_ip == clean_ip
-                    && (device_id.is_empty() || d_id == device_id))
-        });
-        let mut clean = clean;
-        if let Some(i) = idx {
-            if let Some(existing_id) = list[i].get("id").and_then(Value::as_str) {
-                clean["id"] = json!(existing_id);
+        self.devices.update(|list| {
+            let idx = list.iter().position(|d| {
+                let d_id = d.get("id").and_then(Value::as_str).unwrap_or("");
+                let d_ip = d.get("ip").and_then(Value::as_str).unwrap_or("");
+                d_id == clean_id
+                    || (!clean_ip.is_empty()
+                        && d_ip == clean_ip
+                        && (device_id.is_empty() || d_id == device_id))
+            });
+            let mut clean = clean;
+            if let Some(i) = idx {
+                if let Some(existing_id) = list[i].get("id").and_then(Value::as_str) {
+                    clean["id"] = json!(existing_id);
+                }
+                list[i] = clean.clone();
+            } else {
+                list.insert(0, clean.clone());
             }
-            list[i] = clean.clone();
-        } else {
-            list.insert(0, clean.clone());
-        }
-        list.truncate(500);
-        let _ = self.write_json("devices.json", Value::Array(list));
-        clean
+            list.truncate(500);
+            clean
+        })
     }
 
     /// 删除设备。
-    pub fn delete_device(&self, id: &str) -> Value {
-        let list: Vec<Value> = self
-            .list_devices()
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|d| d.get("id").and_then(Value::as_str) != Some(id))
-            .collect();
-        let _ = self.write_json("devices.json", Value::Array(list.clone()));
-        Value::Array(list)
+    pub fn delete_device(&self, id: &str) -> Result<Value, String> {
+        self.devices.delete(id)
     }
 
     // --- 2. 文件传输历史 ---
 
     /// 列出传输历史。
-    pub fn list_transfer_history(&self) -> Value {
-        let list = self.read_json("transfer-history.json", json!([]));
-        if list.is_array() { list } else { json!([]) }
+    pub fn list_transfer_history(&self) -> Result<Value, String> {
+        self.transfers.list()
     }
 
     /// 追加传输历史。
-    pub fn append_transfer_history(&self, entry: &Value) -> Value {
-        let mut list = self
-            .list_transfer_history()
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+    pub fn append_transfer_history(&self, entry: &Value) -> Result<Value, String> {
         let ok = entry.get("ok").and_then(Value::as_bool).unwrap_or(false);
         let rec = json!({
             "id": entry.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| make_id("xfer")),
@@ -234,72 +252,55 @@ impl Storage {
             "time": entry.get("time").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(now_time),
             "timestamp": entry.get("timestamp").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(now_iso),
         });
-        list.insert(0, rec.clone());
-        list.truncate(100);
-        let _ = self.write_json("transfer-history.json", Value::Array(list));
-        rec
+        self.transfers.update(|list| {
+            list.insert(0, rec.clone());
+            list.truncate(100);
+            rec
+        })
     }
 
     /// 清空传输历史。
-    pub fn clear_transfer_history(&self) -> Value {
-        let _ = self.write_json("transfer-history.json", json!([]));
-        json!([])
+    pub fn clear_transfer_history(&self) -> Result<Value, String> {
+        self.transfers.clear()
     }
 
     // --- 3. 综合测试历史与报告 ---
 
     /// 列出测试历史。
-    pub fn list_test_history(&self) -> Value {
-        let list = self.read_json("test-history.json", json!([]));
-        if list.is_array() { list } else { json!([]) }
+    pub fn list_test_history(&self) -> Result<Value, String> {
+        self.tests.list()
     }
 
     /// 追加测试历史。
-    pub fn append_test_history(&self, entry: &Value) -> Value {
-        let mut list = self
-            .list_test_history()
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+    pub fn append_test_history(&self, entry: &Value) -> Result<Value, String> {
         let is_cancelled = entry
             .get("cancelled")
             .and_then(Value::as_bool)
             .unwrap_or(false)
             || entry.get("status").and_then(Value::as_str) == Some("cancelled")
             || entry.get("verdict").and_then(Value::as_str) == Some("CANCELLED");
-        let passed = if is_cancelled {
-            false
-        } else {
-            entry.get("passed").and_then(Value::as_bool).unwrap_or(true)
-        };
-        let verdict = entry
+        let supplied_verdict = entry
             .get("verdict")
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                if is_cancelled {
-                    "CANCELLED".to_string()
-                } else if passed {
-                    "PASS".to_string()
-                } else {
-                    "FAIL".to_string()
-                }
-            });
-        let status = entry
+            .filter(|v| !v.is_empty());
+        let supplied_status = entry
             .get("status")
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                if is_cancelled {
-                    "cancelled".to_string()
-                } else if passed {
-                    "completed".to_string()
-                } else {
-                    "failed".to_string()
-                }
-            });
+            .filter(|v| !v.is_empty());
+        let passed = !is_cancelled
+            && supplied_status != Some("failed")
+            && supplied_verdict.is_none_or(|v| v == "PASS")
+            && entry.get("passed").and_then(Value::as_bool).unwrap_or(true);
+        let (verdict, status) = if is_cancelled {
+            ("CANCELLED", "cancelled")
+        } else if passed {
+            ("PASS", supplied_status.unwrap_or("completed"))
+        } else {
+            (
+                supplied_verdict.filter(|v| *v != "PASS").unwrap_or("FAIL"),
+                supplied_status.unwrap_or("failed"),
+            )
+        };
         let opt_num = |key: &str| -> Value {
             entry
                 .get(key)
@@ -334,47 +335,37 @@ impl Storage {
             "steps": entry.get("steps").and_then(Value::as_array).cloned().unwrap_or_default(),
             "logs": logs,
         });
-        list.insert(0, rec.clone());
-        list.truncate(200);
-        let _ = self.write_json("test-history.json", Value::Array(list));
-        rec
+        self.tests.update(|list| {
+            list.insert(0, rec.clone());
+            list.truncate(200);
+            rec
+        })
     }
 
     /// 删除测试历史。
-    pub fn delete_test_history(&self, id: &str) -> Value {
-        let list: Vec<Value> = self
-            .list_test_history()
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|r| r.get("id").and_then(Value::as_str) != Some(id))
-            .collect();
-        let _ = self.write_json("test-history.json", Value::Array(list.clone()));
-        Value::Array(list)
+    pub fn delete_test_history(&self, id: &str) -> Result<Value, String> {
+        self.tests.delete(id)
     }
 
     /// 清空测试历史。
-    pub fn clear_test_history(&self) -> Value {
-        let _ = self.write_json("test-history.json", json!([]));
-        json!([])
+    pub fn clear_test_history(&self) -> Result<Value, String> {
+        self.tests.clear()
     }
 
     // --- 4. 自动化测试方案 ---
 
     /// 列出方案（空时返回内置方案）。
-    pub fn list_suites(&self) -> Value {
-        let list = self.read_json("automation-suites.json", Value::Null);
+    pub fn list_suites(&self) -> Result<Value, String> {
+        let list = self.suites.list()?;
         if list.as_array().is_some_and(|a| !a.is_empty()) {
-            list
+            Ok(list)
         } else {
-            default_suites()
+            Ok(Value::Array(default_suites()))
         }
     }
 
     /// 保存方案。
-    pub fn save_suite(&self, suite: &Value) -> Value {
-        let mut list = self.list_suites().as_array().cloned().unwrap_or_default();
+    pub fn save_suite(&self, suite: &Value) -> Result<Value, String> {
         let id = suite
             .get("id")
             .and_then(Value::as_str)
@@ -398,31 +389,26 @@ impl Storage {
             "repeat": repeat,
             "steps": steps,
         });
-        let idx = list
-            .iter()
-            .position(|s| s.get("id").and_then(Value::as_str) == Some(&id));
-        if let Some(i) = idx {
-            list[i] = clean.clone();
-        } else {
-            list.insert(0, clean.clone());
-        }
-        list.truncate(50);
-        let _ = self.write_json("automation-suites.json", Value::Array(list));
-        clean
+        self.suites.update(|list| {
+            if list.is_empty() {
+                *list = default_suites();
+            }
+            let idx = list
+                .iter()
+                .position(|s| s.get("id").and_then(Value::as_str) == Some(&id));
+            if let Some(i) = idx {
+                list[i] = clean.clone();
+            } else {
+                list.insert(0, clean.clone());
+            }
+            list.truncate(50);
+            clean
+        })
     }
 
     /// 删除方案。
-    pub fn delete_suite(&self, id: &str) -> Value {
-        let list: Vec<Value> = self
-            .list_suites()
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|s| s.get("id").and_then(Value::as_str) != Some(id))
-            .collect();
-        let _ = self.write_json("automation-suites.json", Value::Array(list.clone()));
-        Value::Array(list)
+    pub fn delete_suite(&self, id: &str) -> Result<Value, String> {
+        self.suites.delete(id)
     }
 }
 

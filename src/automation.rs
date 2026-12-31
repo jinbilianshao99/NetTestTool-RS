@@ -617,13 +617,16 @@ impl AutomationModule {
             },
             "steps": results,
         });
-        let saved = self.ctx.storage().append_test_history(&report);
+        let (saved, storage_error) = match self.ctx.storage().append_test_history(&report) {
+            Ok(saved) => (saved, None),
+            Err(e) => (report, Some(e)),
+        };
         emit_if_current(
             "auto:status",
             json!({
                 "running": false, "status": final_status,
                 "percent": if was_cancelled { ((completed as f64 / planned_total as f64) * 100.0).round() as i64 } else { 100 },
-                "report": saved,
+                "report": saved, "storageError": storage_error,
                 "message": if was_cancelled {
                     format!("已取消 · 已完成 {completed}/{planned_total} 步")
                 } else {
@@ -639,7 +642,7 @@ impl AutomationModule {
         }
         json!({
             "ok": !was_cancelled, "cancelled": was_cancelled, "status": final_status,
-            "runId": run_id, "report": saved,
+            "runId": run_id, "report": saved, "storageError": storage_error,
         })
     }
 

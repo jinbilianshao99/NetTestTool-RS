@@ -1,11 +1,12 @@
 //! 通用异步工具：外部命令执行、跨平台编码行读取、时间与正则缓存。
 
+use std::collections::HashMap;
 use std::process::Stdio;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Duration;
 
 use regex::Regex;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
 /// 内部平台标识：`windows` / `linux` / `macos`。
 pub fn platform() -> &'static str {
@@ -57,25 +58,26 @@ pub fn new_command(program: &str) -> tokio::process::Command {
     command
 }
 
+// 命中时借用模式字符串查找，匹配和捕获均在锁外执行。
+fn cached_regex(pattern: &str) -> Option<Arc<Regex>> {
+    static CACHE: LazyLock<RwLock<HashMap<String, Arc<Regex>>>> =
+        LazyLock::new(|| RwLock::new(HashMap::new()));
+    if let Some(re) = CACHE.read().unwrap_or_else(|e| e.into_inner()).get(pattern) {
+        return Some(re.clone());
+    }
+    let re = Arc::new(Regex::new(pattern).ok()?);
+    let mut cache = CACHE.write().unwrap_or_else(|e| e.into_inner());
+    Some(cache.entry(pattern.to_owned()).or_insert(re).clone())
+}
+
 /// 编译并缓存正则，判断文本是否匹配。
 pub fn regex_is_match(pattern: &str, text: &str) -> bool {
-    static CACHE: LazyLock<std::sync::Mutex<std::collections::HashMap<String, Regex>>> =
-        LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let re = cache.entry(pattern.to_string()).or_insert_with(|| {
-        Regex::new(pattern).unwrap_or_else(|_| Regex::new("$^").expect("兜底正则有效"))
-    });
-    re.is_match(text)
+    cached_regex(pattern).is_some_and(|re| re.is_match(text))
 }
 
 /// 编译并缓存正则，提取捕获组（不含整体匹配 group 0）。
 pub fn regex_capture(pattern: &str, text: &str) -> Option<Vec<String>> {
-    static CACHE: LazyLock<std::sync::Mutex<std::collections::HashMap<String, Regex>>> =
-        LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let re = cache.entry(pattern.to_string()).or_insert_with(|| {
-        Regex::new(pattern).unwrap_or_else(|_| Regex::new("$^").expect("兜底正则有效"))
-    });
+    let re = cached_regex(pattern)?;
     let caps = re.captures(text)?;
     let mut out = Vec::with_capacity(caps.len().saturating_sub(1));
     for i in 1..caps.len() {
@@ -186,72 +188,65 @@ pub async fn run_command_in_dir(
 /// - 按原始字节读取并用 `decode_output` 解码（Windows CP936 不会因非 UTF-8 报错中断）；
 /// - 同时支持 `\r\n`、`\n` 与独立 `\r`（适配 HRUFT 等终端进度条实时刷新）。
 pub struct ByteLineReader<R> {
-    reader: R,
-    buf: Vec<u8>,
-    eof: bool,
+    reader: BufReader<R>,
+    partial: Vec<u8>,
     split_cr: bool,
+    skip_lf: bool,
 }
 
 impl<R: AsyncRead + Unpin> ByteLineReader<R> {
     /// 新建行读取器；`split_cr` 为 true 时把独立 `\r` 也作为行分隔符。
     pub fn new(reader: R, split_cr: bool) -> Self {
         Self {
-            reader,
-            buf: Vec::with_capacity(4096),
-            eof: false,
+            reader: BufReader::with_capacity(4096, reader),
+            partial: Vec::new(),
             split_cr,
+            skip_lf: false,
         }
     }
 
-    fn take_buffered_line(&mut self) -> Option<String> {
-        let pos = if self.split_cr {
-            self.buf.iter().position(|&b| b == b'\n' || b == b'\r')
-        } else {
-            self.buf.iter().position(|&b| b == b'\n')
-        };
-        if let Some(idx) = pos {
-            let sep = self.buf[idx];
-            let mut end = idx;
-            if sep == b'\n' && end > 0 && self.buf[end - 1] == b'\r' {
-                end -= 1;
-            }
-            let line = decode_output(&self.buf[..end]);
-            let consume = if sep == b'\r' && self.buf.get(idx + 1) == Some(&b'\n') {
-                idx + 2
-            } else {
-                idx + 1
-            };
-            self.buf.drain(..consume);
-            return Some(line);
-        }
-        if self.eof && !self.buf.is_empty() {
-            let raw = std::mem::take(&mut self.buf);
-            let trimmed = raw.strip_suffix(b"\r").unwrap_or(&raw);
-            return Some(decode_output(trimmed));
-        }
-        None
-    }
-
-    /// 读取下一行；到达 EOF 返回 `Ok(None)`。
+    /// 读取下一行；跨块保留未解码字节，取消等待后可从原位置继续。
     pub async fn next_line(&mut self) -> std::io::Result<Option<String>> {
+        const MAX_LINE: usize = 1024 * 1024;
         loop {
-            if let Some(line) = self.take_buffered_line() {
+            let chunk = self.reader.fill_buf().await?;
+            if chunk.is_empty() {
+                if self.partial.is_empty() {
+                    return Ok(None);
+                }
+                let tail = std::mem::take(&mut self.partial);
+                return Ok(Some(decode_output(
+                    tail.strip_suffix(b"\r").unwrap_or(&tail),
+                )));
+            }
+            // 独立 CR 必须立即返回进度；若 LF 在下一个读块中，仅跳过一次。
+            if std::mem::take(&mut self.skip_lf) && chunk[0] == b'\n' {
+                self.reader.consume(1);
+                continue;
+            }
+            let end = chunk
+                .iter()
+                .position(|&b| b == b'\n' || (self.split_cr && b == b'\r'));
+            if let Some(idx) = end {
+                self.skip_lf = chunk[idx] == b'\r';
+                let bytes = if self.partial.is_empty() {
+                    &chunk[..idx]
+                } else {
+                    self.partial.extend_from_slice(&chunk[..idx]);
+                    self.partial.as_slice()
+                };
+                let line = decode_output(bytes.strip_suffix(b"\r").unwrap_or(bytes));
+                self.partial.clear();
+                self.reader.consume(idx + 1);
                 return Ok(Some(line));
             }
-            if self.eof {
-                return Ok(None);
-            }
-            let mut chunk = [0u8; 4096];
-            let n = self.reader.read(&mut chunk).await?;
-            if n == 0 {
-                self.eof = true;
-            } else {
-                self.buf.extend_from_slice(&chunk[..n]);
-                // 防御异常超长无换行输出造成内存无限增长
-                if self.buf.len() > 1024 * 1024 {
-                    let raw = std::mem::take(&mut self.buf);
-                    return Ok(Some(decode_output(&raw)));
-                }
+            let len = chunk.len();
+            self.partial.extend_from_slice(chunk);
+            self.reader.consume(len);
+            if self.partial.len() >= MAX_LINE {
+                let line = decode_output(&self.partial);
+                self.partial.clear();
+                return Ok(Some(line));
             }
         }
     }
