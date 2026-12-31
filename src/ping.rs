@@ -496,6 +496,12 @@ impl PingModule {
                         .await;
                 }
                 None => {
+                    if interval_ms < 50 {
+                        module.ctx.emit(
+                            "ping-reply",
+                            "⚠️ 当前环境不支持原生 ICMP 快 Ping（需非特权 ICMP 权限），已回退系统 ping，实际间隔受进程启动开销限制\n",
+                        );
+                    }
                     module
                         .run_single_system(
                             &target,

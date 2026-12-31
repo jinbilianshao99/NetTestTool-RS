@@ -4,7 +4,7 @@
 
 ### 快 Ping（原生 ICMP 毫秒级间隔）与运行时修复
 - **原生 ICMP 快 Ping：** 引入 `surge-ping`，单目标 Ping 不再逐包启动系统 `ping` 进程，改为原生 ICMP Echo 按间隔并发发包、独立等待回包；单目标最小间隔从 0.1s 降至 **0.001s（最高 1000 包/秒，在途探测上限 512）**，多目标轮询最小间隔降至 0.1s；前端输入框与快捷按钮同步支持「快 Ping 10ms / 极速 Ping 1ms」。
-- **权限回退：** 原生 ICMP 不可用（无 `ping_group_range` 权限、Windows 非管理员或域名解析失败）时自动回退系统 `ping`，行为与原版一致。
+- **权限回退：** 原生 ICMP 不可用（无 `ping_group_range` 权限、Windows 非管理员或域名解析失败）时自动回退系统 `ping`，行为与原版一致；高频间隔下回退时会在日志中给出明确提示。
 - **修复启动 panic：** 同步 Tauri 命令在主线程直接 `tokio::spawn` 触发 `there is no reactor running`，统一改用 `tauri::async_runtime::spawn` / `spawn_blocking`。
 - **测试：** 新增 `ping_fast_interval_native_icmp`（100 包 / 1ms 间隔回环 0.11s 完成）与 `ping_fast_sustained_stress`（1000 包 / 1ms 持续压测）模块测试，总计 66 项测试通过（debug 与 release 双构建）。
 

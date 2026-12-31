@@ -461,10 +461,13 @@ async fn ping_cancellation_and_invalid_target_handling() {
 
 #[tokio::test]
 async fn ping_fast_interval_native_icmp() {
+    if surge_ping::Client::new(&surge_ping::Config::default()).is_err() {
+        // 当前环境不支持非特权原生 ICMP（如 Windows 非管理员 / 部分 Linux 发行版），快 Ping 会回退系统 ping
+        return;
+    }
     let h = TestHarness::new("ping-fast");
     let probe = h.state.ping.probe_once("127.0.0.1", 32, 1500, None).await;
     if probe["ok"] != true {
-        // 环境不允许 ICMP（无权限）时跳过快 ping 断言
         return;
     }
     let start = Instant::now();
@@ -505,6 +508,9 @@ async fn ping_fast_interval_native_icmp() {
 
 #[tokio::test]
 async fn ping_fast_sustained_stress() {
+    if surge_ping::Client::new(&surge_ping::Config::default()).is_err() {
+        return;
+    }
     let h = TestHarness::new("ping-stress");
     let probe = h.state.ping.probe_once("127.0.0.1", 32, 1500, None).await;
     if probe["ok"] != true {
