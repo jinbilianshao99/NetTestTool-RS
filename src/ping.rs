@@ -303,7 +303,7 @@ impl PingModule {
 
         let module = self.clone();
         let token = cancel.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let _guard = guard;
             let mut sent = 0i64;
             loop {
@@ -463,7 +463,7 @@ impl PingModule {
         );
         let module = self.clone();
         let token = cancel.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let _guard = guard;
             let in_flight: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
             loop {
@@ -481,7 +481,7 @@ impl PingModule {
                     let module_inner = module.clone();
                     let token_inner = token.clone();
                     let in_flight_inner = in_flight.clone();
-                    tokio::spawn(async move {
+                    tauri::async_runtime::spawn(async move {
                         let res = module_inner
                             .probe_once(&host_clone, bytes, 2500, Some(&token_inner))
                             .await;
@@ -559,7 +559,7 @@ impl PingModule {
         );
         let module = self.clone();
         let token = cancel.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let _guard = guard;
             let hosts: Arc<Mutex<HashMap<String, HostState>>> =
                 Arc::new(Mutex::new(HashMap::new()));
@@ -580,7 +580,7 @@ impl PingModule {
                     let host_clone = host.clone();
                     let hosts_inner = hosts.clone();
                     let in_flight_inner = in_flight.clone();
-                    tokio::spawn(async move {
+                    tauri::async_runtime::spawn(async move {
                         let res = module_inner
                             .probe_once(&host_clone, 32, 2500, Some(&token_inner))
                             .await;

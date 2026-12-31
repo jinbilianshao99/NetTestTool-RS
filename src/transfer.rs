@@ -246,7 +246,7 @@ impl TransferModule {
     pub fn send(&self, config: &Value) {
         let module = self.clone();
         let cfg = config.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             module.run_send_queue(&cfg).await;
         });
     }
@@ -741,7 +741,7 @@ impl TransferModule {
         let (tx, mut rx) = oneshot::channel::<Result<String, String>>();
         let save_path_clone = save_path_owned.clone();
         let ready_msg_task = ready_msg.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let _guard = guard;
             let mut tx = Some(tx);
             let mut restarted = false;
@@ -1234,7 +1234,7 @@ impl TransferModule {
         let policy_clone = default_policy.clone();
         let save_dir_for_msg = save_dir.to_string_lossy().to_string();
         let save_dir_task = save_dir.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let _guard = guard;
             let save_dir = save_dir_task;
             loop {
@@ -1247,7 +1247,7 @@ impl TransferModule {
                             let policy = policy_clone.clone();
                             let cancel_inner = cancel.clone();
                             let remote_ip = addr.ip().to_string();
-                            tokio::spawn(async move {
+                            tauri::async_runtime::spawn(async move {
                                 module_inner
                                     .handle_tcp_connection(
                                         stream,
@@ -1928,7 +1928,7 @@ impl TransferModule {
         let ack_cancel = token.clone();
         let early_fail_notify = Arc::new(tokio::sync::Notify::new());
         let early_notify_clone = early_fail_notify.clone();
-        let ack_task = tokio::spawn(async move {
+        let ack_task = tauri::async_runtime::spawn(async move {
             let mut ack_buf: Vec<u8> = Vec::new();
             let mut read_buf = [0u8; 4096];
             loop {

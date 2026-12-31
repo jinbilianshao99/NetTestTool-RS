@@ -1077,7 +1077,7 @@ impl ThroughputModule {
         let module = self.clone();
         let config = config.clone();
         let token = CancellationToken::new();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             module
                 .run_client_once(&config, true, "🚀 开始吞吐量测试", false, None, token)
                 .await;
@@ -1146,7 +1146,7 @@ impl ThroughputModule {
         );
         let module = self.clone();
         let base = config.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let mut results: Vec<Value> = Vec::new();
             let total = steps.len();
             for (i, bw) in steps.iter().enumerate() {
@@ -1248,7 +1248,7 @@ impl ThroughputModule {
         );
         let module = self.clone();
         let base = config.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let mut results: Vec<Value> = Vec::new();
             let mut tcp_cfg = base.clone();
             if let Some(obj) = tcp_cfg.as_object_mut() {
@@ -1459,7 +1459,7 @@ impl ThroughputModule {
         let module = self.clone();
         let ready_msg_clone = ready_msg.clone();
         let server_start = now_millis();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let _task_guard = task_guard;
             let mut tx = Some(tx);
             let mut stdout = child.stdout.take().map(|s| ByteLineReader::new(s, false));

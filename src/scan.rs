@@ -305,7 +305,7 @@ impl ScanModule {
         let first_ip = range.first_ip.clone();
         let last_ip = range.last_ip.clone();
         let ips = range.ips.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let _guard = guard;
             let shared_resolver = hickory_resolver::TokioAsyncResolver::tokio_from_system_conf()
                 .ok()

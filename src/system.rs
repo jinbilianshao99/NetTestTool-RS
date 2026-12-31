@@ -463,7 +463,7 @@ impl SystemModule {
             s.run_id
         };
         let module = self.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let _guard = guard;
             loop {
                 if cancel.is_cancelled() {

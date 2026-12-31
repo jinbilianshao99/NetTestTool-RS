@@ -321,7 +321,7 @@ impl DiagnosticsModule {
                 "message": format!("开始探测 {target} 的 {total} 个 TCP 端口..."),
             }),
         );
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let _guard = guard;
             let completed = Arc::new(Mutex::new(0usize));
             let open_count = Arc::new(Mutex::new(0usize));
@@ -655,7 +655,7 @@ impl DiagnosticsModule {
         );
         let module = self.clone();
         let token = cancel.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let _guard = guard;
             let mut cmd = new_command(&spec.0);
             cmd.args(&spec.1);
@@ -774,14 +774,14 @@ impl DiagnosticsModule {
         let forward_reg = {
             let t = token.clone();
             let r = reg_token.clone();
-            tokio::spawn(async move {
+            tauri::async_runtime::spawn(async move {
                 r.cancelled().await;
                 t.cancel();
             })
         };
         let forward_ext = external_cancel.map(|ext| {
             let t = token.clone();
-            tokio::spawn(async move {
+            tauri::async_runtime::spawn(async move {
                 ext.cancelled().await;
                 t.cancel();
             })
@@ -1110,14 +1110,14 @@ impl DiagnosticsModule {
         let forward_reg = {
             let t = token.clone();
             let r = reg_token.clone();
-            tokio::spawn(async move {
+            tauri::async_runtime::spawn(async move {
                 r.cancelled().await;
                 t.cancel();
             })
         };
         let forward_ext = external_cancel.cloned().map(|ext| {
             let t = token.clone();
-            tokio::spawn(async move {
+            tauri::async_runtime::spawn(async move {
                 ext.cancelled().await;
                 t.cancel();
             })
@@ -1452,7 +1452,7 @@ impl DiagnosticsModule {
         let tls = if is_https {
             let host_owned = host_clean.to_string();
             let meta_timeout = Duration::from_millis(timeout_ms.min(2500));
-            let meta_fut = tokio::task::spawn_blocking(move || {
+            let meta_fut = tauri::async_runtime::spawn_blocking(move || {
                 inspect_tls_details(
                     addr,
                     &host_owned,
@@ -1596,7 +1596,7 @@ where
         Ok(Err(e)) => return Err(ProbeErr::Message(format!("HTTP 握手失败: {e}"))),
         Err(_) => return Err(ProbeErr::Message(format!("请求超时 ({timeout_ms} ms)"))),
     };
-    let conn_handle = tokio::spawn(async move {
+    let conn_handle = tauri::async_runtime::spawn(async move {
         let _ = conn.await;
     });
 

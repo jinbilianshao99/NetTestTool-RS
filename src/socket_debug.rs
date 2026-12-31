@@ -321,7 +321,7 @@ impl SocketModule {
                 };
                 let module = self.clone();
                 let writer_cancel = cancel.clone();
-                tokio::spawn(async move {
+                tauri::async_runtime::spawn(async move {
                     loop {
                         tokio::select! {
                             _ = writer_cancel.cancelled() => break,
@@ -345,7 +345,7 @@ impl SocketModule {
                 let module = self.clone();
                 let read_cancel = cancel.clone();
                 let peer_for_read = peer.clone();
-                tokio::spawn(async move {
+                tauri::async_runtime::spawn(async move {
                     let _guard = task_guard;
                     let mut buf = vec![0u8; 65536];
                     loop {
@@ -430,7 +430,7 @@ impl SocketModule {
                     s.server_cancel = Some(cancel.clone());
                 }
                 let module = self.clone();
-                tokio::spawn(async move {
+                tauri::async_runtime::spawn(async move {
                     let _guard = task_guard;
                     loop {
                         tokio::select! {
@@ -512,7 +512,7 @@ impl SocketModule {
                 }
                 let module = self.clone();
                 let recv_cancel = cancel.clone();
-                tokio::spawn(async move {
+                tauri::async_runtime::spawn(async move {
                     let _guard = task_guard;
                     let mut buf = vec![0u8; 65535];
                     loop {
@@ -579,7 +579,7 @@ impl SocketModule {
         );
         let cancel_writer = cancel.clone();
         let server_cancel_writer = server_cancel.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             loop {
                 tokio::select! {
                     _ = cancel_writer.cancelled() => break,
@@ -600,7 +600,7 @@ impl SocketModule {
         let id_read = id.clone();
         let cancel_read = cancel.clone();
         let peer_label = format!("[{id}] {addr_str}");
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let mut buf = vec![0u8; 65536];
             loop {
                 tokio::select! {

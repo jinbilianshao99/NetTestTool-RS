@@ -222,9 +222,10 @@ pub fn tp_stop(state: State<'_, AppState>) {
 
 #[tauri::command]
 pub async fn file_select_save_path(app: AppHandle) -> CmdResult<Option<String>> {
-    let path = tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
-        .await
-        .map_err(|e| e.to_string())?;
+    let path =
+        tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+            .await
+            .map_err(|e| e.to_string())?;
     Ok(path
         .and_then(|p| p.into_path().ok())
         .map(|p| p.to_string_lossy().to_string()))
@@ -232,9 +233,10 @@ pub async fn file_select_save_path(app: AppHandle) -> CmdResult<Option<String>> 
 
 #[tauri::command]
 pub async fn file_select_send_file(app: AppHandle) -> CmdResult<Option<Value>> {
-    let path = tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_file())
-        .await
-        .map_err(|e| e.to_string())?;
+    let path =
+        tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_file())
+            .await
+            .map_err(|e| e.to_string())?;
     let Some(path) = path.and_then(|p| p.into_path().ok()) else {
         return Ok(None);
     };
@@ -244,9 +246,10 @@ pub async fn file_select_send_file(app: AppHandle) -> CmdResult<Option<Value>> {
 
 #[tauri::command]
 pub async fn file_select_send_files(app: AppHandle) -> CmdResult<Value> {
-    let paths = tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_files())
-        .await
-        .map_err(|e| e.to_string())?;
+    let paths =
+        tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_files())
+            .await
+            .map_err(|e| e.to_string())?;
     let raw: Vec<String> = paths
         .unwrap_or_default()
         .into_iter()
@@ -258,9 +261,10 @@ pub async fn file_select_send_files(app: AppHandle) -> CmdResult<Value> {
 
 #[tauri::command]
 pub async fn file_select_send_folder(app: AppHandle) -> CmdResult<Value> {
-    let paths = tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folders())
-        .await
-        .map_err(|e| e.to_string())?;
+    let paths =
+        tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_folders())
+            .await
+            .map_err(|e| e.to_string())?;
     let raw: Vec<String> = paths
         .unwrap_or_default()
         .into_iter()
