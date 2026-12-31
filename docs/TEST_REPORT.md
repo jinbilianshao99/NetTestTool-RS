@@ -25,6 +25,11 @@
 - **快 Ping 与性能优化：** 原生 ICMP 1ms 间隔 100 包回环 0.11s 完成；1000 包 1ms 持续压测全部成功且无任务泄漏；高频模式按秒汇总日志不逐包刷屏；原生 ICMP 扫描发现本机回环地址；网卡列表 3 秒缓存与 DNS 30 秒缓存生效。
 - **Socket 调试与自动化：** 实测 TCP Server/Client（含 `localAddress` 绑定）、HEX/UTF-8 收发、踢除客户端、`stop()` 推送状态事件、UDP `reuseAddr` 回环；实测自动化 `expectOpen=false` 严格判定、取消后立即重启的事件隔离与单独取消的终态报告回传。
 
+## 发布流水线
+
+- v0.2.0 标签触发跨平台发布工作流：Linux / Windows / macOS 构建与测试全部通过，Release 附件含 AppImage、deb、NSIS setup.exe、MSI、dmg、便携包与 SHA256SUMS.txt。
+- Windows 发布任务曾因 GitHub 合作运行器 bash 启动故障与 vcpkg OpenSSL 缓存恢复问题失败，已改为直接 `cargo install tauri-cli`、每次显式安装 vcpkg OpenSSL 并设置 `OPENSSL_DIR` 后稳定通过。
+
 ## 未执行
 
 - Windows/macOS 真机编译与系统命令实测：当前环境仅有 Linux 工具链。

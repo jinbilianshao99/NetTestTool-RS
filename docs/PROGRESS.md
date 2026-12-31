@@ -12,8 +12,8 @@
 * **未完成：**
   - Windows/macOS 真机验证
   - 自动更新发布通道接入（需 `tauri-plugin-updater` 与签名密钥）
-  - 安装包（AppImage/deb/NSIS/dmg）由 GitHub Actions 发布流水线构建
 * **当前测试结果：** `cargo test --workspace --locked` 与 `--release` **66 passed, 0 failed**；`cargo clippy --workspace --all-targets --locked -- -D warnings` 通过；`cargo doc --workspace --no-deps --locked` 通过；`cargo build --workspace --release --locked` 通过（Linux x86_64）
 * **v0.2.0 新增：** 原生 ICMP 快 Ping（最小 1ms）、高频汇总日志、客户端/DNS 缓存、原生 ICMP 网段扫描、网卡列表缓存、Ping 曲线 50ms 采样与包速率显示
 * **已知问题：** 见 README「已知限制」与 `docs/TEST_REPORT.md`
-* **下一步：** 在 Windows/macOS 真机验证并构建各平台安装包；如需要自动更新再接入发布签名通道
+* **下一步：** 在 Windows/macOS 真机验证；如需要自动更新再接入发布签名通道
+* **v0.2.0 已正式发布（2026-12-31）：** GitHub Release [v0.2.0](https://github.com/jinbilianshao99/NetTestTool-RS/releases/tag/v0.2.0) 含 Linux AppImage/deb/便携包、Windows NSIS/MSI/便携包、macOS dmg/zip 与 SHA256SUMS.txt
