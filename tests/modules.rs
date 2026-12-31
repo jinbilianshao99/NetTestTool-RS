@@ -460,6 +460,36 @@ async fn ping_cancellation_and_invalid_target_handling() {
 }
 
 #[tokio::test]
+async fn ping_fast_interval_native_icmp() {
+    let h = TestHarness::new("ping-fast");
+    let probe = h.state.ping.probe_once("127.0.0.1", 32, 1500, None).await;
+    if probe["ok"] != true {
+        // 环境不允许 ICMP（无权限）时跳过快 ping 断言
+        return;
+    }
+    let start = Instant::now();
+    h.state.ping.start(&json!({
+        "target": "127.0.0.1", "count": 100, "interval": 0.001, "size": 32
+    }));
+    let done = h
+        .sink
+        .wait_for("ping-status", Duration::from_secs(5), |v| {
+            v["status"] == "completed"
+        })
+        .await;
+    assert!(done.is_some(), "快 Ping 应在 5 秒内完成 100 包");
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(2500),
+        "100 包 1ms 间隔应明显快于顺序系统 ping，实际耗时 {elapsed:?}"
+    );
+    let samples = h.sink.of("ping-sample");
+    assert_eq!(samples.len(), 100, "应产生 100 个 ping-sample");
+    let ok = samples.iter().filter(|s| s["ok"] == true).count();
+    assert!(ok >= 90, "回环快 Ping 应绝大多数成功，实际 {ok}/100");
+}
+
+#[tokio::test]
 async fn scan_invalid_input_and_single_host_completion() {
     let h = TestHarness::new("scan");
     h.state.scan.start(&json!({ "ip": "999.999.1.1" }));

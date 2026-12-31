@@ -1,10 +1,12 @@
 //! Ping 与长期稳定性监控：单目标、多目标与稳定性探测。
 
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use surge_ping::{Client, Config as SurgeConfig, ICMP, PingIdentifier, PingSequence, SurgeError};
 use tokio_util::sync::CancellationToken;
 
 use crate::core;
@@ -52,6 +54,85 @@ impl PingModule {
         }
     }
 
+    fn surge_config_for(ip: IpAddr) -> SurgeConfig {
+        match ip {
+            IpAddr::V4(_) => SurgeConfig::default(),
+            IpAddr::V6(_) => SurgeConfig::builder().kind(ICMP::V6).build(),
+        }
+    }
+
+    async fn resolve_target_ip(target: &str) -> Option<IpAddr> {
+        if let Ok(ip) = target.parse::<IpAddr>() {
+            return Some(ip);
+        }
+        let lookup = tokio::time::timeout(
+            Duration::from_millis(1500),
+            tokio::net::lookup_host((target, 0)),
+        )
+        .await;
+        match lookup {
+            Ok(Ok(mut addrs)) => addrs.next().map(|a| a.ip()),
+            _ => None,
+        }
+    }
+
+    fn ping_ident() -> u16 {
+        (uuid::Uuid::new_v4().as_u128() & 0xFFFF) as u16
+    }
+
+    /// 原生 ICMP Echo（surge-ping），用于毫秒级高频 Ping。
+    #[allow(clippy::too_many_arguments)]
+    async fn native_probe(
+        client: &Client,
+        ip: IpAddr,
+        target: &str,
+        bytes: i64,
+        timeout_ms: u64,
+        seq: u16,
+        ident: u16,
+        cancel: Option<&CancellationToken>,
+    ) -> Value {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return json!({
+                "target": target, "ok": false, "status": "cancelled",
+                "rtt": Value::Null, "subMs": false, "error": "已取消",
+            });
+        }
+        let payload = vec![0u8; bytes.clamp(1, 65_000) as usize];
+        let mut pinger = client.pinger(ip, PingIdentifier(ident)).await;
+        pinger.timeout(Duration::from_millis(timeout_ms.max(1)));
+        let ping_fut = pinger.ping(PingSequence(seq), &payload);
+        let outcome = match cancel {
+            Some(tok) => tokio::select! {
+                _ = tok.cancelled() => {
+                    return json!({
+                        "target": target, "ok": false, "status": "cancelled",
+                        "rtt": Value::Null, "subMs": false, "error": "已取消",
+                    });
+                }
+                r = ping_fut => r,
+            },
+            None => ping_fut.await,
+        };
+        match outcome {
+            Ok((_packet, duration)) => {
+                let rtt = (duration.as_secs_f64() * 1_000_000.0).round() / 1000.0;
+                json!({
+                    "target": target, "ok": true, "status": "ok",
+                    "rtt": rtt, "subMs": false, "error": Value::Null,
+                })
+            }
+            Err(SurgeError::Timeout { .. }) => json!({
+                "target": target, "ok": false, "status": "timeout",
+                "rtt": Value::Null, "subMs": false, "error": "请求超时",
+            }),
+            Err(e) => json!({
+                "target": target, "ok": false, "status": "error",
+                "rtt": Value::Null, "subMs": false, "error": e.to_string(),
+            }),
+        }
+    }
+
     /// 单次 ICMP 探测，返回明确分类的状态：ok | timeout | unreachable | missing_cmd | cancelled | error。
     pub async fn probe_once(
         &self,
@@ -66,6 +147,34 @@ impl PingModule {
                 "rtt": Value::Null, "subMs": false, "error": "已取消",
             });
         }
+        // 优先原生 ICMP；无权限或解析失败时回退系统 ping。
+        if let Some(ip) = Self::resolve_target_ip(target).await
+            && let Ok(client) = Client::new(&Self::surge_config_for(ip))
+        {
+            return Self::native_probe(
+                &client,
+                ip,
+                target,
+                bytes,
+                timeout_ms,
+                0,
+                Self::ping_ident(),
+                cancel,
+            )
+            .await;
+        }
+        self.probe_once_system(target, bytes, timeout_ms, cancel)
+            .await
+    }
+
+    /// 系统 ping 回退路径（兼容无 ICMP 权限的平台）。
+    async fn probe_once_system(
+        &self,
+        target: &str,
+        bytes: i64,
+        timeout_ms: u64,
+        cancel: Option<&CancellationToken>,
+    ) -> Value {
         let args = match core::ping_args(target, Some(&json!(bytes)), platform()) {
             Ok(a) => a,
             Err(e) => {
@@ -253,7 +362,7 @@ impl PingModule {
         self.stop_stability_with(false);
     }
 
-    /// 启动单目标 Ping。
+    /// 启动单目标 Ping（原生 ICMP 快 Ping，支持 10ms 级间隔）。
     pub fn start(&self, config: &Value) {
         self.stop_state(&self.single, "ping-status", false, "stopped");
         let target = config
@@ -262,8 +371,8 @@ impl PingModule {
             .unwrap_or("")
             .trim()
             .to_string();
-        let interval_sec = clamp_interval(config.get("interval"), 0.1, 3600.0, 1.0);
-        let interval_ms = ((interval_sec * 1000.0).round() as u64).max(100);
+        let interval_sec = clamp_interval(config.get("interval"), 0.001, 3600.0, 1.0);
+        let interval_ms = ((interval_sec * 1000.0).round() as u64).max(1);
         let bytes = core::clamp_int(config.get("size"), 1, 65500, 32);
         let max_count = core::clamp_int(config.get("count"), 0, 10000, 0);
 
@@ -305,74 +414,207 @@ impl PingModule {
         let token = cancel.clone();
         tauri::async_runtime::spawn(async move {
             let _guard = guard;
-            let mut sent = 0i64;
-            loop {
-                if token.is_cancelled() {
-                    break;
+            let ip = PingModule::resolve_target_ip(&target).await;
+            let native = ip.and_then(|ip| {
+                Client::new(&PingModule::surge_config_for(ip))
+                    .ok()
+                    .map(|client| (ip, client))
+            });
+            match native {
+                Some((ip, client)) => {
+                    module
+                        .run_single_fast(
+                            &target,
+                            ip,
+                            client,
+                            bytes,
+                            max_count,
+                            interval_ms,
+                            current_run_id,
+                            token,
+                        )
+                        .await;
                 }
-                if max_count > 0 && sent >= max_count {
-                    module.finish_single(current_run_id, &token, "completed");
-                    break;
-                }
-                sent += 1;
-                let seq = sent;
-                let res = module.probe_once(&target, bytes, 3000, Some(&token)).await;
-                if token.is_cancelled() {
-                    break;
-                }
-                let mut sample = res.clone();
-                sample["runId"] = json!(current_run_id);
-                sample["seq"] = json!(seq);
-                sample["timestamp"] = json!(now_iso());
-                module.ctx.emit("ping-sample", sample);
-
-                let status = res.get("status").and_then(Value::as_str).unwrap_or("");
-                match status {
-                    "missing_cmd" => {
-                        let err = res
-                            .get("error")
-                            .and_then(Value::as_str)
-                            .unwrap_or("缺少 ping 命令");
-                        module.ctx.emit("ping-reply", format!("❌ {err}\n"));
-                        module.finish_single(current_run_id, &token, "error");
-                        break;
-                    }
-                    "ok" => {
-                        let rtt = res.get("rtt").and_then(Value::as_f64);
-                        let sub = res.get("subMs").and_then(Value::as_bool).unwrap_or(false);
-                        let time_str = match rtt {
-                            Some(v) if v.is_finite() => {
-                                format!("时间{}{}ms", if sub { "<" } else { "=" }, format_rtt(v))
-                            }
-                            _ => String::new(),
-                        };
-                        let line = if time_str.is_empty() {
-                            format!("来自 {target} 的回复: 字节={bytes}\n")
-                        } else {
-                            format!("来自 {target} 的回复: 字节={bytes} {time_str}\n")
-                        };
-                        module.ctx.emit("ping-reply", line);
-                    }
-                    "timeout" => module.ctx.emit("ping-reply", "请求超时\n"),
-                    "unreachable" => {
-                        let err = res.get("error").and_then(Value::as_str).unwrap_or("");
-                        module.ctx.emit("ping-reply", format!("⚠️ 不可达: {err}\n"));
-                    }
-                    _ => {
-                        let err = res.get("error").and_then(Value::as_str).unwrap_or("");
-                        module.ctx.emit("ping-reply", format!("❌ {err}\n"));
-                    }
-                }
-                if max_count > 0 && sent >= max_count {
-                    module.finish_single(current_run_id, &token, "completed");
-                    break;
-                }
-                tokio::select! {
-                    _ = token.cancelled() => break,
-                    _ = tokio::time::sleep(Duration::from_millis(interval_ms)) => {}
+                None => {
+                    module
+                        .run_single_system(
+                            &target,
+                            bytes,
+                            max_count,
+                            interval_ms,
+                            current_run_id,
+                            token,
+                        )
+                        .await;
                 }
             }
         });
+    }
+
+    fn emit_ping_result(&self, target: &str, bytes: i64, run_id: u64, seq: i64, res: Value) {
+        let mut sample = res.clone();
+        sample["runId"] = json!(run_id);
+        sample["seq"] = json!(seq);
+        sample["timestamp"] = json!(now_iso());
+        self.ctx.emit("ping-sample", sample);
+
+        let status = res.get("status").and_then(Value::as_str).unwrap_or("");
+        match status {
+            "missing_cmd" => {
+                let err = res
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("缺少 ping 命令");
+                self.ctx.emit("ping-reply", format!("❌ {err}\n"));
+            }
+            "ok" => {
+                let rtt = res.get("rtt").and_then(Value::as_f64);
+                let sub = res.get("subMs").and_then(Value::as_bool).unwrap_or(false);
+                let time_str = match rtt {
+                    Some(v) if v.is_finite() => {
+                        format!("时间{}{}ms", if sub { "<" } else { "=" }, format_rtt(v))
+                    }
+                    _ => String::new(),
+                };
+                let line = if time_str.is_empty() {
+                    format!("来自 {target} 的回复: 字节={bytes}\n")
+                } else {
+                    format!("来自 {target} 的回复: 字节={bytes} {time_str}\n")
+                };
+                self.ctx.emit("ping-reply", line);
+            }
+            "timeout" => self.ctx.emit("ping-reply", "请求超时\n"),
+            "unreachable" => {
+                let err = res.get("error").and_then(Value::as_str).unwrap_or("");
+                self.ctx.emit("ping-reply", format!("⚠️ 不可达: {err}\n"));
+            }
+            _ => {
+                let err = res.get("error").and_then(Value::as_str).unwrap_or("");
+                self.ctx.emit("ping-reply", format!("❌ {err}\n"));
+            }
+        }
+    }
+
+    /// 原生 ICMP 高频循环：按间隔发包，多个探测在途并发等待回包。
+    #[allow(clippy::too_many_arguments)]
+    async fn run_single_fast(
+        &self,
+        target: &str,
+        ip: IpAddr,
+        client: Client,
+        bytes: i64,
+        max_count: i64,
+        interval_ms: u64,
+        run_id: u64,
+        token: CancellationToken,
+    ) {
+        let ident = Self::ping_ident();
+        let mut set: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
+        let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms.max(1)));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // 限制在途探测数量，避免极短间隔叠加超时导致任务无界增长。
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(512));
+        let mut sent: i64 = 0;
+        loop {
+            if token.is_cancelled() {
+                break;
+            }
+            if max_count > 0 && sent >= max_count {
+                break;
+            }
+            while set.try_join_next().is_some() {}
+            let permit = tokio::select! {
+                _ = token.cancelled() => break,
+                p = semaphore.clone().acquire_owned() => match p {
+                    Ok(p) => p,
+                    Err(_) => break,
+                },
+            };
+            tokio::select! {
+                _ = token.cancelled() => break,
+                _ = ticker.tick() => {}
+            }
+            if token.is_cancelled() {
+                break;
+            }
+            sent += 1;
+            let seq = sent;
+            let module = self.clone();
+            let token_inner = token.clone();
+            let client_inner = client.clone();
+            let target_owned = target.to_string();
+            set.spawn(async move {
+                let _permit = permit;
+                let res = PingModule::native_probe(
+                    &client_inner,
+                    ip,
+                    &target_owned,
+                    bytes,
+                    3000,
+                    (seq & 0xFFFF) as u16,
+                    ident,
+                    Some(&token_inner),
+                )
+                .await;
+                if token_inner.is_cancelled() {
+                    return;
+                }
+                module.emit_ping_result(&target_owned, bytes, run_id, seq, res);
+            });
+        }
+        while set.join_next().await.is_some() {}
+        if !token.is_cancelled() {
+            self.finish_single(run_id, &token, "completed");
+        }
+    }
+
+    /// 系统 ping 回退循环（顺序探测）。
+    #[allow(clippy::too_many_arguments)]
+    async fn run_single_system(
+        &self,
+        target: &str,
+        bytes: i64,
+        max_count: i64,
+        interval_ms: u64,
+        run_id: u64,
+        token: CancellationToken,
+    ) {
+        let mut sent = 0i64;
+        loop {
+            if token.is_cancelled() {
+                break;
+            }
+            if max_count > 0 && sent >= max_count {
+                self.finish_single(run_id, &token, "completed");
+                break;
+            }
+            sent += 1;
+            let seq = sent;
+            let res = self
+                .probe_once_system(target, bytes, 3000, Some(&token))
+                .await;
+            if token.is_cancelled() {
+                break;
+            }
+            let status = res
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            self.emit_ping_result(target, bytes, run_id, seq, res);
+            if status == "missing_cmd" {
+                self.finish_single(run_id, &token, "error");
+                break;
+            }
+            if max_count > 0 && sent >= max_count {
+                self.finish_single(run_id, &token, "completed");
+                break;
+            }
+            tokio::select! {
+                _ = token.cancelled() => break,
+                _ = tokio::time::sleep(Duration::from_millis(interval_ms)) => {}
+            }
+        }
     }
 
     fn finish_single(&self, run_id: u64, token: &CancellationToken, reason: &str) {
@@ -445,8 +687,8 @@ impl PingModule {
             );
             return;
         }
-        let interval_sec = clamp_interval(config.get("interval"), 0.5, 3600.0, 1.0);
-        let interval_ms = ((interval_sec * 1000.0).round() as u64).max(500);
+        let interval_sec = clamp_interval(config.get("interval"), 0.1, 3600.0, 1.0);
+        let interval_ms = ((interval_sec * 1000.0).round() as u64).max(100);
         let bytes = core::clamp_int(config.get("size"), 1, 65500, 32);
 
         let (guard, cancel) = self.ctx.tasks().register("ping-multi", &valid.join(","));

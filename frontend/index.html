@@ -467,8 +467,8 @@
                             <input type="text" id="ping-target" value="8.8.8.8" placeholder="IP 或域名，如 1.1.1.1">
                         </div>
                         <div class="input-group flex-1">
-                            <label for="ping-interval">间隔 (秒)</label>
-                            <input type="number" id="ping-interval" value="1" min="0.1" max="3600" step="0.1">
+                            <label for="ping-interval">间隔 (秒，最小 0.001)</label>
+                            <input type="number" id="ping-interval" value="1" min="0.001" max="3600" step="0.001">
                         </div>
                         <div class="input-group flex-1">
                             <label for="ping-size">包大小 (字节)</label>
@@ -488,6 +488,8 @@
                         <button type="button" class="chip" onclick="PingModule.usePreset('8.8.8.8')">8.8.8.8</button>
                         <button type="button" class="chip" onclick="PingModule.usePreset('223.5.5.5')">223.5.5.5</button>
                         <button type="button" class="chip" onclick="PingModule.usePreset('127.0.0.1')">127.0.0.1</button>
+                        <button type="button" class="chip" onclick="document.getElementById('ping-interval').value='0.01'">快 Ping 10ms</button>
+                        <button type="button" class="chip" onclick="document.getElementById('ping-interval').value='0.001'">极速 Ping 1ms</button>
                     </div>
                 </div>
 
@@ -555,8 +557,8 @@
                             <input type="text" id="ping-multi-targets" value="127.0.0.1, 223.5.5.5, 1.1.1.1, 8.8.8.8" placeholder="如 192.168.1.1, 223.5.5.5, 1.1.1.1">
                         </div>
                         <div class="input-group flex-1">
-                            <label for="ping-multi-interval">轮询间隔 (秒)</label>
-                            <input type="number" id="ping-multi-interval" value="1" min="0.5" max="60" step="0.5">
+                            <label for="ping-multi-interval">轮询间隔 (秒，最小 0.1)</label>
+                            <input type="number" id="ping-multi-interval" value="1" min="0.1" max="60" step="0.1">
                         </div>
                         <button type="button" id="btn-ping-multi" class="btn btn-success" onclick="PingModule.toggleMulti()">
                             开始对比
