@@ -118,12 +118,10 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-binstall
+      # 直接 cargo install 安装 Tauri CLI，避免 install-action 在部分 Windows 运行器上 bash 启动失败。
       - name: Install Tauri CLI v2
         shell: pwsh
-        run: cargo binstall -y --locked "tauri-cli@^2"
+        run: cargo install tauri-cli --version "^2"
       - name: Cache vcpkg OpenSSL (static-md)
         uses: actions/cache@v4
         id: vcpkg-cache
