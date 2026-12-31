@@ -30,15 +30,15 @@ jobs:
         id: tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_INPUT: ${{ inputs.tag }}
+          CHECKSUMS_ONLY: ${{ inputs.checksums_only }}
         run: |
-          if [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
-          else
-            TAG="${GITHUB_REF#refs/tags/}"
-          fi
+          TAG="${TAG_INPUT:-${GITHUB_REF#refs/tags/}}"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$ ]] || exit 1
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           if ! gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release create "$TAG" -R "${{ github.repository }}" --title "NetTestTool-RS $TAG" --generate-notes
+            test "$CHECKSUMS_ONLY" != 'true'
+            gh release create "$TAG" -R "${{ github.repository }}" --verify-tag --draft --title "NetTestTool-RS $TAG" --generate-notes
           fi
 
   linux:
@@ -47,6 +47,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.prepare-release.outputs.tag }}
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt, clippy
@@ -69,6 +71,7 @@ jobs:
             libfuse2
       - name: Quality gates (fmt + clippy + test)
         run: |
+          node --test tests/frontend.test.cjs
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --locked
@@ -114,14 +117,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.prepare-release.outputs.tag }}
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      # 直接 cargo install 安装 Tauri CLI，避免 install-action 在部分 Windows 运行器上 bash 启动失败。
-      - name: Install Tauri CLI v2
-        shell: pwsh
-        run: cargo install tauri-cli --version "^2"
       # 不依赖缓存：缓存命中但目录未恢复时 openssl-sys 会找不到 OpenSSL，改为每次显式安装。
       - name: Install static OpenSSL via vcpkg
         shell: pwsh
@@ -137,6 +138,7 @@ jobs:
           OPENSSL_DIR: C:\vcpkg\installed\x64-windows-static-md
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --workspace --locked
       - name: Build Windows installers (NSIS & MSI)
         shell: pwsh
@@ -147,7 +149,8 @@ jobs:
           OPENSSL_STATIC: "1"
           OPENSSL_DIR: C:\vcpkg\installed\x64-windows-static-md
         run: |
-          cargo tauri build --bundles nsis,msi -- --locked
+          # 使用官方预编译 CLI，避免在每台 Windows 运行器上从源码编译。
+          npx --yes "@tauri-apps/cli@2.13.1" build --bundles nsis,msi -- --locked
       - name: Package portable Windows binary archive
         shell: pwsh
         env:
@@ -187,6 +190,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.prepare-release.outputs.tag }}
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy
@@ -246,9 +251,24 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare-release.outputs.tag }}
         run: |
-          gh release view "$TAG" -R "${{ github.repository }}" --json assets \
-            --jq '.assets[] | select(.name | test("\\.(exe|msi|AppImage|deb|dmg|zip|tar\\.gz)$")) | "\(.digest | sub("^sha256:"; ""))  \(.name)"' \
-            | sort -k2 > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-          test -s SHA256SUMS.txt
-          gh release upload "$TAG" SHA256SUMS.txt --clobber -R "${{ github.repository }}"
+          repo="${{ github.repository }}"
+          gh release download "$TAG" -R "$repo" --pattern '*.exe' --pattern '*.msi' \
+            --pattern '*.AppImage' --pattern '*.deb' --pattern '*.dmg' --pattern '*.zip' --pattern '*.tar.gz'
+          shopt -s nullglob
+          files=(*.exe *.msi *.AppImage *.deb *.dmg *.zip *.tar.gz)
+          test "${#files[@]}" -gt 0
+          if [[ "${{ inputs.checksums_only }}" != 'true' ]]; then
+            test "${#files[@]}" -eq 8
+          fi
+          sha256sum "${files[@]}" | sort -k2 > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber -R "$repo"
+      - name: Publish complete release
+        if: ${{ inputs.checksums_only != true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          if [[ "$(gh release view "$TAG" -R "${{ github.repository }}" --json isDraft --jq .isDraft)" == true ]]; then
+            gh release edit "$TAG" -R "${{ github.repository }}" --draft=false
+          fi

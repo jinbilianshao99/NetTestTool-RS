@@ -29,6 +29,8 @@ jobs:
             patchelf \
             libssl-dev \
             pkg-config
+      - name: Renderer tests
+        run: node --test tests/frontend.test.cjs
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy (-D warnings)
@@ -67,6 +69,7 @@ jobs:
           OPENSSL_STATIC: "1"
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --workspace --locked
 
   check-macos:
