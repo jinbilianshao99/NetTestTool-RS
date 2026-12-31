@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-linux:
+    name: Linux (fmt + clippy + test)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux Tauri & OpenSSL dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            pkg-config
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test suite
+        run: cargo test --workspace --locked
+      - name: Docs check
+        run: cargo doc --workspace --no-deps --locked
+
+  check-windows:
+    name: Windows (clippy + test)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Cache vcpkg OpenSSL (static-md)
+        uses: actions/cache@v4
+        id: vcpkg-cache
+        with:
+          path: C:\vcpkg\installed\x64-windows-static-md
+          key: vcpkg-openssl-x64-windows-static-md-v1
+      - name: Install static OpenSSL via vcpkg
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          vcpkg install openssl:x64-windows-static-md
+      - name: Clippy & Test (Windows)
+        shell: pwsh
+        env:
+          VCPKG_ROOT: C:\vcpkg
+          VCPKGRS_TRIPLET: x64-windows-static-md
+          VCPKGRS_DYNAMIC: "0"
+          OPENSSL_STATIC: "1"
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+
+  check-macos:
+    name: macOS (clippy + test)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install OpenSSL 3
+        run: brew install openssl@3 pkg-config
+      - name: Clippy & Test (macOS)
+        env:
+          OPENSSL_DIR: /opt/homebrew/opt/openssl@3
+          OPENSSL_STATIC: "1"
+        run: |
+          OPENSSL_DIR="$(brew --prefix openssl@3)" cargo clippy --workspace --all-targets --locked -- -D warnings
+          OPENSSL_DIR="$(brew --prefix openssl@3)" cargo test --workspace --locked

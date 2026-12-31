@@ -1,0 +1,245 @@
+name: Build & Publish Cross-Platform Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: true
+      checksums_only:
+        description: 'Only regenerate and upload SHA256SUMS.txt for existing release assets'
+        type: boolean
+        required: false
+        default: false
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare-release:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Resolve tag & ensure GitHub Release exists
+        id: tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if ! gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "${{ github.repository }}" --title "NetTestTool-RS $TAG" --generate-notes
+          fi
+
+  linux:
+    needs: prepare-release
+    if: ${{ inputs.checksums_only != true }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-tauri
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            pkg-config \
+            libfuse2
+      - name: Quality gates (fmt + clippy + test)
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+      - name: Build Linux installers (AppImage & deb)
+        run: cargo tauri build --bundles appimage,deb -- --locked
+      - name: Package portable Linux binary archive
+        env:
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          mkdir -p dist-linux/resources/bin/linux
+          cp target/release/nettesttool-rs dist-linux/
+          cp resources/bin/linux/* dist-linux/resources/bin/linux/
+          chmod +x dist-linux/nettesttool-rs dist-linux/resources/bin/linux/*
+          tar -czf "NetTestTool-RS-${TAG}-linux-x86_64-portable.tar.gz" -C dist-linux .
+      - name: Collect & upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/deb/*.deb
+            NetTestTool-RS-*-linux-x86_64-portable.tar.gz
+      - name: Attach Linux packages to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          shopt -s nullglob
+          files=(
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/deb/*.deb
+            NetTestTool-RS-*-linux-x86_64-portable.tar.gz
+          )
+          if [ ${#files[@]} -gt 0 ]; then
+            gh release upload "$TAG" "${files[@]}" --clobber -R "${{ github.repository }}"
+          fi
+
+  windows:
+    needs: prepare-release
+    if: ${{ inputs.checksums_only != true }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-tauri
+      - name: Cache vcpkg OpenSSL (static-md)
+        uses: actions/cache@v4
+        id: vcpkg-cache
+        with:
+          path: C:\vcpkg\installed\x64-windows-static-md
+          key: vcpkg-openssl-x64-windows-static-md-v1
+      - name: Install static OpenSSL via vcpkg
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          vcpkg install openssl:x64-windows-static-md
+      - name: Clippy & Test (Windows)
+        shell: pwsh
+        env:
+          VCPKG_ROOT: C:\vcpkg
+          VCPKGRS_TRIPLET: x64-windows-static-md
+          VCPKGRS_DYNAMIC: "0"
+          OPENSSL_STATIC: "1"
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+      - name: Build Windows installers (NSIS & MSI)
+        shell: pwsh
+        env:
+          VCPKG_ROOT: C:\vcpkg
+          VCPKGRS_TRIPLET: x64-windows-static-md
+          VCPKGRS_DYNAMIC: "0"
+          OPENSSL_STATIC: "1"
+        run: |
+          cargo tauri build --bundles nsis,msi -- --locked
+      - name: Package portable Windows binary archive
+        shell: pwsh
+        env:
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-win\resources\bin\windows | Out-Null
+          Copy-Item target\release\nettesttool-rs.exe dist-win\
+          Copy-Item resources\bin\windows\* dist-win\resources\bin\windows\
+          Compress-Archive -Path dist-win\* -DestinationPath "NetTestTool-RS-$env:TAG-windows-x86_64-portable.zip" -Force
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-packages
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/*.msi
+            NetTestTool-RS-*-windows-x86_64-portable.zip
+      - name: Attach Windows packages to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          shopt -s nullglob
+          files=(
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/*.msi
+            NetTestTool-RS-*-windows-x86_64-portable.zip
+          )
+          if [ ${#files[@]} -gt 0 ]; then
+            gh release upload "$TAG" "${files[@]}" --clobber -R "${{ github.repository }}"
+          fi
+
+  macos:
+    needs: prepare-release
+    if: ${{ inputs.checksums_only != true }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-tauri
+      - name: Install OpenSSL 3 & prepare bundled macOS iPerf2
+        run: |
+          brew install openssl@3 pkg-config iperf
+          mkdir -p resources/bin/mac
+          cp "$(brew --prefix iperf)/bin/iperf" resources/bin/mac/iperf2
+          chmod +x resources/bin/mac/iperf2
+      - name: Clippy & Test (macOS)
+        run: |
+          OPENSSL_DIR="$(brew --prefix openssl@3)" OPENSSL_STATIC=1 cargo clippy --workspace --all-targets --locked -- -D warnings
+          OPENSSL_DIR="$(brew --prefix openssl@3)" OPENSSL_STATIC=1 cargo test --workspace --locked
+      - name: Build macOS installers (dmg & app)
+        run: |
+          OPENSSL_DIR="$(brew --prefix openssl@3)" OPENSSL_STATIC=1 cargo tauri build --bundles dmg,app -- --locked
+      - name: Package portable macOS app archive
+        env:
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          APP_PATH="$(ls -d target/release/bundle/macos/*.app | head -n 1)"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "NetTestTool-RS-${TAG}-macos-aarch64.zip"
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-packages
+          path: |
+            target/release/bundle/dmg/*.dmg
+            NetTestTool-RS-*-macos-aarch64.zip
+      - name: Attach macOS packages to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          shopt -s nullglob
+          files=(
+            target/release/bundle/dmg/*.dmg
+            NetTestTool-RS-*-macos-aarch64.zip
+          )
+          if [ ${#files[@]} -gt 0 ]; then
+            gh release upload "$TAG" "${files[@]}" --clobber -R "${{ github.repository }}"
+          fi
+
+  checksums:
+    needs: [prepare-release, linux, windows, macos]
+    if: ${{ always() && needs.prepare-release.result == 'success' && (inputs.checksums_only == true || (needs.linux.result == 'success' && needs.windows.result == 'success' && needs.macos.result == 'success')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate and upload SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          gh release view "$TAG" -R "${{ github.repository }}" --json assets \
+            --jq '.assets[] | select(.name | test("\\.(exe|msi|AppImage|deb|dmg|zip|tar\\.gz)$")) | "\(.digest | sub("^sha256:"; ""))  \(.name)"' \
+            | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          test -s SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber -R "${{ github.repository }}"
