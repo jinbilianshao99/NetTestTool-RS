@@ -44,14 +44,18 @@ jobs:
   linux:
     needs: prepare-release
     if: ${{ inputs.checksums_only != true }}
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@cargo-tauri
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-binstall
+      - name: Install Tauri CLI v2
+        run: cargo binstall -y --locked "tauri-cli@^2"
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
@@ -69,6 +73,8 @@ jobs:
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --locked
       - name: Build Linux installers (AppImage & deb)
+        env:
+          NO_STRIP: "true"
         run: cargo tauri build --bundles appimage,deb -- --locked
       - name: Package portable Linux binary archive
         env:
@@ -112,7 +118,12 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@cargo-tauri
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-binstall
+      - name: Install Tauri CLI v2
+        shell: pwsh
+        run: cargo binstall -y --locked "tauri-cli@^2"
       - name: Cache vcpkg OpenSSL (static-md)
         uses: actions/cache@v4
         id: vcpkg-cache
@@ -186,7 +197,11 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@cargo-tauri
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-binstall
+      - name: Install Tauri CLI v2
+        run: cargo binstall -y --locked "tauri-cli@^2"
       - name: Install OpenSSL 3 & prepare bundled macOS iPerf2
         run: |
           brew install openssl@3 pkg-config iperf

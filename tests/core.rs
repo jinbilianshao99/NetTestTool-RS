@@ -639,7 +639,8 @@ fn parses_linux_and_windows_interface_json_filtering_loopback() {
 async fn byte_line_reader_splits_cr_lf_and_handles_non_utf8() {
     use nettesttool_rs_lib::util::ByteLineReader;
 
-    let raw: &[u8] = b"line1\r\nprogress1\rprogress2\n\xff\xfeinvalid-utf8";
+    // 空格 (0x20) 确保在 Windows GBK 解码下不会吞掉后续 ASCII 首字符
+    let raw: &[u8] = b"line1\r\nprogress1\rprogress2\n\xff\xfe invalid-utf8";
     let mut reader = ByteLineReader::new(raw, true);
     let mut lines = Vec::new();
     while let Some(line) = reader.next_line().await.unwrap() {

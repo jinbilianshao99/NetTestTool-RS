@@ -147,20 +147,46 @@ impl Drop for TestHarness {
     }
 }
 
+static NEXT_TEST_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(24100);
+
 async fn free_tcp_port() -> u16 {
+    for _ in 0..500 {
+        let port = NEXT_TEST_PORT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if TcpListener::bind(("127.0.0.1", port)).await.is_ok() {
+            return port;
+        }
+    }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     listener.local_addr().unwrap().port()
 }
 
-/// 绑定但不进入 listen 状态：向内核独占保留端口（避免并发测试抢占），同时连接必返 ECONNREFUSED。
-fn reserve_closed_tcp_port() -> (u16, tokio::net::TcpSocket) {
-    let sock = tokio::net::TcpSocket::new_v4().unwrap();
-    sock.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let port = sock.local_addr().unwrap().port();
-    (port, sock)
+/// 在各平台内核临时端口段（Linux 32768..60999 / Win & macOS 49152..65535）之外挑选确定返回 ECONNREFUSED 的关闭端口，
+/// 避免并发 `:0` 监听测试抢占，同时兼容 Linux / Windows / macOS（macOS 对 bind 未 listen 端口会超时而非 RST）。
+async fn find_closed_tcp_port(range_start: u16) -> u16 {
+    for port in range_start..range_start + 100 {
+        if let Ok(Err(e)) = tokio::time::timeout(
+            Duration::from_millis(200),
+            TcpStream::connect(("127.0.0.1", port)),
+        )
+        .await
+            && e.kind() == std::io::ErrorKind::ConnectionRefused
+        {
+            return port;
+        }
+    }
+    panic!(
+        "未在端口段 {range_start}..{} 找到可用关闭端口",
+        range_start + 100
+    );
 }
 
 async fn free_udp_port() -> u16 {
+    for _ in 0..500 {
+        let port = NEXT_TEST_PORT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if UdpSocket::bind(("127.0.0.1", port)).await.is_ok() {
+            return port;
+        }
+    }
     let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     sock.local_addr().unwrap().port()
 }
@@ -1557,8 +1583,7 @@ async fn diagnostics_port_probe_and_layered_cancellation() {
     let h = TestHarness::new("diag-port");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let open_port = i64::from(listener.local_addr().unwrap().port());
-    let (closed_port_u16, _closed_guard) = reserve_closed_tcp_port();
-    let closed_port = i64::from(closed_port_u16);
+    let closed_port = i64::from(find_closed_tcp_port(18950).await);
 
     let open = h
         .state
@@ -1622,7 +1647,7 @@ async fn automation_strict_port_closed_verdict_and_persistence() {
     let h = TestHarness::new("auto-strict");
     let open_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let open_port = open_listener.local_addr().unwrap().port();
-    let (closed_port, _closed_guard) = reserve_closed_tcp_port();
+    let closed_port = find_closed_tcp_port(19050).await;
 
     let (http_addr, http_srv) = spawn_mock_http_server(|_, mut stream| async move {
         let _ = stream
