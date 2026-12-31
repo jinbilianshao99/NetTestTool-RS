@@ -1,0 +1,61 @@
+[package]
+name = "nettesttool-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "NetTestTool-RS — 基于 Tauri v2 与 Rust 的跨平台桌面网络测试、调试与自动化验收工作台"
+authors = ["jinbilianshao <2013182991@qq.com>"]
+license = "MIT"
+repository = "https://github.com/jinbilianshao99/NetTestTool-RS"
+publish = false
+
+[lib]
+name = "nettesttool_rs_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "nettesttool-rs"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["devtools"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "process", "io-util", "fs", "signal"] }
+tokio-util = "0.7"
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http = "1"
+http-body-util = "0.1"
+bytes = "1"
+tokio-native-tls = "0.3"
+native-tls = "0.2"
+socket2 = "0.6"
+regex = "1"
+encoding_rs = "0.8"
+sha2 = "0.10"
+base64 = "0.22"
+hex = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+hickory-resolver = { version = "0.24", features = ["tokio-runtime"] }
+futures = "0.3"
+url = "2"
+openssl = "0.10"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

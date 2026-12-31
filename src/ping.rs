@@ -1,0 +1,715 @@
+//! Ping 与长期稳定性监控：单目标、多目标与稳定性探测。
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use crate::core;
+use crate::state::Ctx;
+use crate::util::{decode_output, is_windows, new_command, now_iso, platform, regex_is_match};
+
+#[derive(Default)]
+struct RunState {
+    running: bool,
+    run_id: u64,
+    cancel: Option<CancellationToken>,
+}
+
+/// Ping 与稳定性监控模块。
+#[derive(Clone)]
+pub struct PingModule {
+    ctx: Ctx,
+    single: Arc<Mutex<RunState>>,
+    multi: Arc<Mutex<RunState>>,
+    stability: Arc<Mutex<RunState>>,
+}
+
+struct HostState {
+    online: bool,
+    consecutive_fails: i64,
+    outage_start: Option<i64>,
+}
+
+struct HostSnapshot {
+    online: bool,
+}
+
+fn clamp_interval(v: Option<&Value>, min: f64, max: f64, fallback: f64) -> f64 {
+    core::clamp_num(v, min, max, fallback)
+}
+
+impl PingModule {
+    /// 新建 Ping 模块。
+    pub fn new(ctx: Ctx) -> Self {
+        Self {
+            ctx,
+            single: Arc::new(Mutex::new(RunState::default())),
+            multi: Arc::new(Mutex::new(RunState::default())),
+            stability: Arc::new(Mutex::new(RunState::default())),
+        }
+    }
+
+    /// 单次 ICMP 探测，返回明确分类的状态：ok | timeout | unreachable | missing_cmd | cancelled | error。
+    pub async fn probe_once(
+        &self,
+        target: &str,
+        bytes: i64,
+        timeout_ms: u64,
+        cancel: Option<&CancellationToken>,
+    ) -> Value {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return json!({
+                "target": target, "ok": false, "status": "cancelled",
+                "rtt": Value::Null, "subMs": false, "error": "已取消",
+            });
+        }
+        let args = match core::ping_args(target, Some(&json!(bytes)), platform()) {
+            Ok(a) => a,
+            Err(e) => {
+                return json!({ "target": target, "ok": false, "status": "error", "rtt": Value::Null, "subMs": false, "error": e });
+            }
+        };
+        let mut cmd = new_command("ping");
+        cmd.args(&args);
+        if !is_windows() {
+            cmd.env("LC_ALL", "C");
+        }
+        let child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let missing = e.kind() == std::io::ErrorKind::NotFound;
+                return json!({
+                    "target": target, "ok": false,
+                    "status": if missing { "missing_cmd" } else { "error" },
+                    "rtt": Value::Null, "subMs": false,
+                    "error": if missing { "系统缺少 ping 命令 (请安装 iputils-ping)".to_string() } else { e.to_string() },
+                });
+            }
+        };
+        let wait_fut =
+            tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait_with_output());
+        let outcome = match cancel {
+            Some(tok) => {
+                tokio::select! {
+                    _ = tok.cancelled() => {
+                        return json!({
+                            "target": target, "ok": false, "status": "cancelled",
+                            "rtt": Value::Null, "subMs": false, "error": "已取消",
+                        });
+                    }
+                    r = wait_fut => r,
+                }
+            }
+            None => wait_fut.await,
+        };
+        match outcome {
+            Err(_) => {
+                json!({ "target": target, "ok": false, "status": "timeout", "rtt": Value::Null, "subMs": false, "error": "请求超时" })
+            }
+            Ok(Err(e)) => {
+                json!({ "target": target, "ok": false, "status": "error", "rtt": Value::Null, "subMs": false, "error": e.to_string() })
+            }
+            Ok(Ok(out)) => {
+                let output = decode_output(&out.stdout);
+                let err_text = decode_output(&out.stderr).trim().to_string();
+                let combined = format!("{output}\n{err_text}");
+                if regex_is_match("(?i)ttl=", &output) {
+                    let parsed = core::parse_ping_rtt(&output);
+                    let sub_ms = parsed
+                        .get("subMs")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let rtt_val = parsed.get("rtt").cloned().unwrap_or(Value::Null);
+                    let rtt = if rtt_val.is_null() {
+                        json!(0.0)
+                    } else {
+                        rtt_val
+                    };
+                    return json!({
+                        "target": target, "ok": true, "status": "ok",
+                        "rtt": rtt, "subMs": sub_ms,
+                        "error": Value::Null,
+                    });
+                }
+                if regex_is_match(
+                    "(?i)unreachable|无法访问目标主机|Network is unreachable|No route to host",
+                    &combined,
+                ) {
+                    return json!({ "target": target, "ok": false, "status": "unreachable", "rtt": Value::Null, "subMs": false, "error": "目标主机或网络不可达" });
+                }
+                if regex_is_match(
+                    "(?i)could not find host|Name or service not known|unknown host|Temporary failure in name resolution|找不到主机",
+                    &combined,
+                ) {
+                    return json!({ "target": target, "ok": false, "status": "unreachable", "rtt": Value::Null, "subMs": false, "error": "域名无法解析" });
+                }
+                if regex_is_match(
+                    "(?i)timed out|超时|100% packet loss|100\\.0% packet loss|0 received",
+                    &combined,
+                ) {
+                    return json!({ "target": target, "ok": false, "status": "timeout", "rtt": Value::Null, "subMs": false, "error": "请求超时" });
+                }
+                if regex_is_match("(?i)Operation not permitted|Permission denied", &combined) {
+                    return json!({ "target": target, "ok": false, "status": "error", "rtt": Value::Null, "subMs": false, "error": "ICMP 权限不足" });
+                }
+                let first = err_text.lines().next().unwrap_or("").to_string();
+                json!({
+                    "target": target, "ok": false, "status": "error", "rtt": Value::Null, "subMs": false,
+                    "error": if first.is_empty() { "无响应".to_string() } else { first },
+                })
+            }
+        }
+    }
+
+    fn stop_state(&self, state: &Arc<Mutex<RunState>>, channel: &str, reply: bool, reason: &str) {
+        let (was_running, ended_run_id, cancel) = {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            let was = s.running || s.cancel.is_some();
+            let rid = s.run_id;
+            s.running = false;
+            s.run_id += 1;
+            let c = s.cancel.take();
+            (was, rid, c)
+        };
+        if let Some(c) = cancel {
+            c.cancel();
+        }
+        if was_running {
+            let status = match reason {
+                "completed" => "completed",
+                "error" => "failed",
+                _ => "stopped",
+            };
+            self.ctx.emit(
+                channel,
+                json!({ "runId": ended_run_id, "running": false, "reason": reason, "status": status }),
+            );
+            if reply {
+                let msg = match reason {
+                    "completed" => "\n--- Ping 已完成指定次数 ---\n",
+                    "error" => "\n--- Ping 因错误已中止 ---\n",
+                    _ => "\n--- Ping 已停止 ---\n",
+                };
+                self.ctx.emit("ping-reply", msg);
+            }
+        }
+    }
+
+    /// 停止单目标 Ping。
+    pub fn stop(&self) {
+        self.stop_state(&self.single, "ping-status", true, "stopped");
+    }
+
+    fn stop_multi_with(&self, silent: bool) {
+        let (was, ended_run_id, cancel) = {
+            let mut s = self.multi.lock().unwrap_or_else(|e| e.into_inner());
+            let was = s.running || s.cancel.is_some();
+            let rid = s.run_id;
+            s.running = false;
+            s.run_id += 1;
+            (was, rid, s.cancel.take())
+        };
+        if let Some(c) = cancel {
+            c.cancel();
+        }
+        if was && !silent {
+            self.ctx.emit(
+                "ping-multi-status",
+                json!({ "runId": ended_run_id, "running": false, "status": "stopped" }),
+            );
+        }
+    }
+
+    /// 停止多目标 Ping。
+    pub fn stop_multi(&self) {
+        self.stop_multi_with(false);
+    }
+
+    fn stop_stability_with(&self, silent: bool) {
+        let (was, ended_run_id, cancel) = {
+            let mut s = self.stability.lock().unwrap_or_else(|e| e.into_inner());
+            let was = s.running || s.cancel.is_some();
+            let rid = s.run_id;
+            s.running = false;
+            s.run_id += 1;
+            (was, rid, s.cancel.take())
+        };
+        if let Some(c) = cancel {
+            c.cancel();
+        }
+        if was && !silent {
+            self.ctx.emit(
+                "stability-status",
+                json!({ "runId": ended_run_id, "running": false, "status": "stopped" }),
+            );
+        }
+    }
+
+    /// 停止稳定性监控。
+    pub fn stop_stability(&self) {
+        self.stop_stability_with(false);
+    }
+
+    /// 启动单目标 Ping。
+    pub fn start(&self, config: &Value) {
+        self.stop_state(&self.single, "ping-status", false, "stopped");
+        let target = config
+            .get("target")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let interval_sec = clamp_interval(config.get("interval"), 0.1, 3600.0, 1.0);
+        let interval_ms = ((interval_sec * 1000.0).round() as u64).max(100);
+        let bytes = core::clamp_int(config.get("size"), 1, 65500, 32);
+        let max_count = core::clamp_int(config.get("count"), 0, 10000, 0);
+
+        if let Err(e) = core::ping_args(&target, Some(&json!(bytes)), platform()) {
+            self.ctx.emit("ping-reply", format!("❌ {e}\n"));
+            let rid = self.single.lock().unwrap_or_else(|e| e.into_inner()).run_id;
+            self.ctx.emit(
+                "ping-status",
+                json!({ "runId": rid, "running": false, "reason": "error", "status": "failed", "error": e }),
+            );
+            return;
+        }
+
+        let (guard, cancel) = self.ctx.tasks().register("ping", &target);
+        let current_run_id = {
+            let mut s = self.single.lock().unwrap_or_else(|e| e.into_inner());
+            s.running = true;
+            s.run_id += 1;
+            s.cancel = Some(cancel.clone());
+            s.run_id
+        };
+        self.ctx.emit(
+            "ping-status",
+            json!({ "runId": current_run_id, "running": true, "status": "running" }),
+        );
+        let count_label = if max_count > 0 {
+            format!("，共 {max_count} 次")
+        } else {
+            "，持续测试".to_string()
+        };
+        self.ctx.emit(
+            "ping-reply",
+            format!(
+                "开始 Ping {target} (包大小 {bytes} 字节，间隔 {interval_sec}s{count_label})...\n"
+            ),
+        );
+
+        let module = self.clone();
+        let token = cancel.clone();
+        tokio::spawn(async move {
+            let _guard = guard;
+            let mut sent = 0i64;
+            loop {
+                if token.is_cancelled() {
+                    break;
+                }
+                if max_count > 0 && sent >= max_count {
+                    module.finish_single(current_run_id, &token, "completed");
+                    break;
+                }
+                sent += 1;
+                let seq = sent;
+                let res = module.probe_once(&target, bytes, 3000, Some(&token)).await;
+                if token.is_cancelled() {
+                    break;
+                }
+                let mut sample = res.clone();
+                sample["runId"] = json!(current_run_id);
+                sample["seq"] = json!(seq);
+                sample["timestamp"] = json!(now_iso());
+                module.ctx.emit("ping-sample", sample);
+
+                let status = res.get("status").and_then(Value::as_str).unwrap_or("");
+                match status {
+                    "missing_cmd" => {
+                        let err = res
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("缺少 ping 命令");
+                        module.ctx.emit("ping-reply", format!("❌ {err}\n"));
+                        module.finish_single(current_run_id, &token, "error");
+                        break;
+                    }
+                    "ok" => {
+                        let rtt = res.get("rtt").and_then(Value::as_f64);
+                        let sub = res.get("subMs").and_then(Value::as_bool).unwrap_or(false);
+                        let time_str = match rtt {
+                            Some(v) if v.is_finite() => {
+                                format!("时间{}{}ms", if sub { "<" } else { "=" }, format_rtt(v))
+                            }
+                            _ => String::new(),
+                        };
+                        let line = if time_str.is_empty() {
+                            format!("来自 {target} 的回复: 字节={bytes}\n")
+                        } else {
+                            format!("来自 {target} 的回复: 字节={bytes} {time_str}\n")
+                        };
+                        module.ctx.emit("ping-reply", line);
+                    }
+                    "timeout" => module.ctx.emit("ping-reply", "请求超时\n"),
+                    "unreachable" => {
+                        let err = res.get("error").and_then(Value::as_str).unwrap_or("");
+                        module.ctx.emit("ping-reply", format!("⚠️ 不可达: {err}\n"));
+                    }
+                    _ => {
+                        let err = res.get("error").and_then(Value::as_str).unwrap_or("");
+                        module.ctx.emit("ping-reply", format!("❌ {err}\n"));
+                    }
+                }
+                if max_count > 0 && sent >= max_count {
+                    module.finish_single(current_run_id, &token, "completed");
+                    break;
+                }
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = tokio::time::sleep(Duration::from_millis(interval_ms)) => {}
+                }
+            }
+        });
+    }
+
+    fn finish_single(&self, run_id: u64, token: &CancellationToken, reason: &str) {
+        {
+            let mut s = self.single.lock().unwrap_or_else(|e| e.into_inner());
+            if s.run_id != run_id || token.is_cancelled() {
+                return;
+            }
+            s.running = false;
+            s.cancel = None;
+            s.run_id += 1;
+        }
+        let status = match reason {
+            "completed" => "completed",
+            "error" => "failed",
+            _ => "stopped",
+        };
+        let msg = match reason {
+            "completed" => "\n--- Ping 已完成指定次数 ---\n",
+            "error" => "\n--- Ping 因错误已中止 ---\n",
+            _ => "\n--- Ping 已停止 ---\n",
+        };
+        self.ctx.emit(
+            "ping-status",
+            json!({ "runId": run_id, "running": false, "reason": reason, "status": status }),
+        );
+        self.ctx.emit("ping-reply", msg);
+    }
+
+    fn parse_targets(config: &Value, key: &str, limit: usize) -> Vec<String> {
+        let mut raw: Vec<String> = match config.get(key) {
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|v| match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+                .collect(),
+            Some(Value::String(s)) => s
+                .split([',', ';', '\n', ' ', '\t', '\r'])
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+                .collect(),
+            _ => Vec::new(),
+        };
+        raw = raw
+            .into_iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let mut seen = HashSet::new();
+        raw.into_iter()
+            .filter(|t| seen.insert(t.clone()))
+            .take(limit)
+            .collect()
+    }
+
+    /// 启动多目标 Ping。
+    pub fn start_multi(&self, config: &Value) {
+        self.stop_multi_with(true);
+        let clean = Self::parse_targets(config, "targets", 10);
+        let valid: Vec<String> = clean
+            .into_iter()
+            .filter(|t| core::is_valid_target(t))
+            .collect();
+        if valid.is_empty() {
+            self.ctx.emit(
+                "ping-multi-status",
+                json!({ "running": false, "error": "请输入至少一个有效的目标 IP 或域名" }),
+            );
+            return;
+        }
+        let interval_sec = clamp_interval(config.get("interval"), 0.5, 3600.0, 1.0);
+        let interval_ms = ((interval_sec * 1000.0).round() as u64).max(500);
+        let bytes = core::clamp_int(config.get("size"), 1, 65500, 32);
+
+        let (guard, cancel) = self.ctx.tasks().register("ping-multi", &valid.join(","));
+        let current_run_id = {
+            let mut s = self.multi.lock().unwrap_or_else(|e| e.into_inner());
+            s.running = true;
+            s.run_id += 1;
+            s.cancel = Some(cancel.clone());
+            s.run_id
+        };
+        self.ctx.emit(
+            "ping-multi-status",
+            json!({ "runId": current_run_id, "running": true, "status": "running", "targets": valid }),
+        );
+        let module = self.clone();
+        let token = cancel.clone();
+        tokio::spawn(async move {
+            let _guard = guard;
+            let in_flight: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
+            loop {
+                if token.is_cancelled() {
+                    break;
+                }
+                for host in &valid {
+                    {
+                        let mut guard = in_flight.lock().unwrap_or_else(|e| e.into_inner());
+                        if !guard.insert(host.clone()) {
+                            continue;
+                        }
+                    }
+                    let host_clone = host.clone();
+                    let module_inner = module.clone();
+                    let token_inner = token.clone();
+                    let in_flight_inner = in_flight.clone();
+                    tokio::spawn(async move {
+                        let res = module_inner
+                            .probe_once(&host_clone, bytes, 2500, Some(&token_inner))
+                            .await;
+                        in_flight_inner
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&host_clone);
+                        if token_inner.is_cancelled() {
+                            return;
+                        }
+                        if res.get("status").and_then(Value::as_str) == Some("missing_cmd") {
+                            module_inner.ctx.emit(
+                                "ping-multi-status",
+                                json!({
+                                    "runId": current_run_id, "running": false, "status": "failed",
+                                    "error": res.get("error").cloned().unwrap_or(Value::Null),
+                                }),
+                            );
+                            module_inner.stop_multi_with(true);
+                            return;
+                        }
+                        let mut payload = res;
+                        payload["runId"] = json!(current_run_id);
+                        module_inner.ctx.emit("ping-multi-reply", payload);
+                    });
+                }
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = tokio::time::sleep(Duration::from_millis(interval_ms)) => {}
+                }
+            }
+        });
+    }
+
+    /// 启动长期稳定性监控。
+    pub fn start_stability(&self, config: &Value) {
+        self.stop_stability_with(true);
+        let valid: Vec<String> = Self::parse_targets(config, "targets", 10)
+            .into_iter()
+            .filter(|t| core::is_valid_target(t))
+            .collect();
+        if valid.is_empty() {
+            let rid = self
+                .stability
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .run_id;
+            self.ctx.emit(
+                "stability-status",
+                json!({ "runId": rid, "running": false, "status": "failed", "error": "请输入至少一个有效的监控目标 IP 或域名" }),
+            );
+            return;
+        }
+        let interval_sec = clamp_interval(config.get("interval"), 1.0, 3600.0, 2.0);
+        let interval_ms = (interval_sec * 1000.0).round() as u64;
+        let alert_ms = core::clamp_int(config.get("latencyAlertMs"), 1, 10000, 150) as f64;
+        let fail_threshold = core::clamp_int(config.get("failThreshold"), 1, 20, 2);
+
+        let (guard, cancel) = self.ctx.tasks().register("stability", &valid.join(","));
+        let current_run_id = {
+            let mut s = self.stability.lock().unwrap_or_else(|e| e.into_inner());
+            s.running = true;
+            s.run_id += 1;
+            s.cancel = Some(cancel.clone());
+            s.run_id
+        };
+        self.ctx.emit(
+            "stability-status",
+            json!({
+                "runId": current_run_id, "running": true, "status": "running",
+                "targets": valid, "intervalSec": interval_sec,
+                "latencyAlertMs": alert_ms, "failThreshold": fail_threshold,
+                "startedAt": now_iso(),
+            }),
+        );
+        let module = self.clone();
+        let token = cancel.clone();
+        tokio::spawn(async move {
+            let _guard = guard;
+            let hosts: Arc<Mutex<HashMap<String, HostState>>> =
+                Arc::new(Mutex::new(HashMap::new()));
+            let in_flight: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
+            loop {
+                if token.is_cancelled() {
+                    break;
+                }
+                for host in &valid {
+                    {
+                        let mut guard = in_flight.lock().unwrap_or_else(|e| e.into_inner());
+                        if !guard.insert(host.clone()) {
+                            continue;
+                        }
+                    }
+                    let module_inner = module.clone();
+                    let token_inner = token.clone();
+                    let host_clone = host.clone();
+                    let hosts_inner = hosts.clone();
+                    let in_flight_inner = in_flight.clone();
+                    tokio::spawn(async move {
+                        let res = module_inner
+                            .probe_once(&host_clone, 32, 2500, Some(&token_inner))
+                            .await;
+                        in_flight_inner
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&host_clone);
+                        if token_inner.is_cancelled() {
+                            return;
+                        }
+                        if res.get("status").and_then(Value::as_str) == Some("missing_cmd") {
+                            module_inner.ctx.emit(
+                                "stability-status",
+                                json!({
+                                    "runId": current_run_id, "running": false, "status": "failed",
+                                    "error": res.get("error").cloned().unwrap_or(Value::Null),
+                                }),
+                            );
+                            module_inner.stop_stability_with(true);
+                            return;
+                        }
+                        let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                        let ts = now_iso();
+                        let now = chrono::Utc::now().timestamp_millis();
+                        let hs = module_inner.update_host_state(
+                            &hosts_inner,
+                            &host_clone,
+                            ok,
+                            now,
+                            fail_threshold,
+                            alert_ms,
+                            &res,
+                            current_run_id,
+                            &ts,
+                        );
+                        let mut tick = res;
+                        tick["runId"] = json!(current_run_id);
+                        tick["timestamp"] = json!(ts);
+                        tick["online"] = json!(hs.online);
+                        module_inner.ctx.emit("stability-tick", tick);
+                    });
+                }
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = tokio::time::sleep(Duration::from_millis(interval_ms)) => {}
+                }
+            }
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_host_state(
+        &self,
+        hosts: &Arc<Mutex<HashMap<String, HostState>>>,
+        host: &str,
+        ok: bool,
+        now_ms: i64,
+        fail_threshold: i64,
+        alert_ms: f64,
+        res: &Value,
+        run_id: u64,
+        ts: &str,
+    ) -> HostSnapshot {
+        let mut guard = hosts.lock().unwrap_or_else(|e| e.into_inner());
+        let hs = guard.entry(host.to_string()).or_insert(HostState {
+            online: true,
+            consecutive_fails: 0,
+            outage_start: None,
+        });
+        if ok {
+            if !hs.online {
+                let down_sec = hs
+                    .outage_start
+                    .map(|start| ((now_ms - start) as f64 / 1000.0 * 10.0).round() / 10.0)
+                    .unwrap_or(0.0);
+                hs.online = true;
+                hs.outage_start = None;
+                self.ctx.emit(
+                    "stability-event",
+                    json!({
+                        "runId": run_id, "type": "recovery", "target": host, "timestamp": ts,
+                        "durationSec": down_sec,
+                        "message": format!("{host} 已恢复在线（中断 {down_sec}s）"),
+                    }),
+                );
+            }
+            hs.consecutive_fails = 0;
+            if let Some(rtt) = res.get("rtt").and_then(Value::as_f64)
+                && rtt > alert_ms
+            {
+                self.ctx.emit(
+                    "stability-event",
+                    json!({
+                        "runId": run_id, "type": "alert", "target": host, "timestamp": ts,
+                        "rtt": rtt,
+                        "message": format!("{host} 延迟超阈值: {:.1} ms (> {} ms)", rtt, alert_ms),
+                    }),
+                );
+            }
+        } else {
+            hs.consecutive_fails += 1;
+            if hs.online && hs.consecutive_fails >= fail_threshold {
+                hs.online = false;
+                hs.outage_start = Some(now_ms);
+                let err = res.get("error").and_then(Value::as_str).unwrap_or("超时");
+                self.ctx.emit(
+                    "stability-event",
+                    json!({
+                        "runId": run_id, "type": "outage", "target": host, "timestamp": ts,
+                        "message": format!("{host} 连续 {} 次探测失败 ({err})，判定离线", hs.consecutive_fails),
+                    }),
+                );
+            }
+        }
+        HostSnapshot { online: hs.online }
+    }
+
+    /// 清理全部 Ping 任务。
+    pub fn cleanup(&self) {
+        self.stop_state(&self.single, "ping-status", false, "stopped");
+        self.stop_multi_with(true);
+        self.stop_stability_with(true);
+    }
+}
+
+fn format_rtt(rtt: f64) -> String {
+    if (rtt.fract()).abs() < f64::EPSILON {
+        format!("{rtt:.0}")
+    } else {
+        format!("{rtt}")
+    }
+}

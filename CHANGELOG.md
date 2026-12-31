@@ -1,0 +1,14 @@
+# 更新日志 (Changelog)
+
+## v0.1.0 (2026-12-31)
+
+### 缺陷修复与全模块测试补齐
+- **文件传输：** 修复 HRUFT 4.1.0 持续接收死锁问题（立即识别 `Listening on` 就绪并在单次完成后稳定重启监听）；修复 TCP v2 接收端来源 IP、发送端并发读取 ACK（大文件提前拒绝不再误报 Broken pipe）、原子提交前 `sync_data`、只读目录 `EACCES` 诊断与非法参数队列解锁。
+- **HTTP/HTTPS 与诊断：** 重写 HTTP 调试链路为 `hyper + tokio-native-tls`，实现真实 `dnsMs`/`tcpMs`/`tlsMs`/`ttfbMs`/`downloadMs`/`totalMs` 分阶段耗时、重复响应头合并、>2 MiB 即时流截断与 `CancellationToken` 中断；修复 `ignoreCert=true` 下自签名证书误报受信任问题；并发化 DNS 记录查询并支持可取消。
+- **核心纯逻辑与系统采集：** 修复 `clamp_int`/`clamp_num` 空白/`null` 回退、`parse_mask` CIDR > 32 下溢、`detect_virtual_interface` 大小写匹配与 `macOS`/`win32` 平台兼容；过滤回环接口并修复 Windows 单网卡 JSON 解析；新增 `ByteLineReader` 支持 `\r` 进度与非 UTF-8/GBK 容错；Windows 子进程默认 `CREATE_NO_WINDOW`。
+- **吞吐量 / Ping / 扫描 / Socket / 自动化 / 命令层：** 修复 iPerf2 服务端连接日志、UDP 指标、手动停服误报及批量任务取消；修复 Ping 跨 tick 去重与 `missing_cmd` 状态；实现 Socket 客户端 `localAddress` 绑定、UDP `SO_REUSEADDR`、`stop()` 状态推送与有界写队列；修复自动化取消后报告回传与立即重启隔离；异步化文件对话框、实现 `app_devtools` 并修复拖拽事件作用域。
+- **测试补齐：** 引入 `EventSink` 无窗口测试抽象，新增 `tests/modules.rs`（28 项全模块集成与故障注入测试）并扩展 `tests/core.rs`（31 项），总计 64 项测试全部通过。
+
+### 初始 Rust 重构版本
+- 以 Tauri v2 + Rust 重建 NetTestTool Pro 主进程，复用原 Electron 版原生 HTML/CSS/JS 前端，新增 `frontend/bridge.js` 将原 `window.api` 契约映射到 Tauri 命令与事件。
+- 纯逻辑层（`src/core/`）完整移植原 `lib/core.js`，主进程 8 大功能域全部用 Rust 实现，并保留随包 `hruft` 4.1.0 与 `iperf2` 2.2.1 二进制。

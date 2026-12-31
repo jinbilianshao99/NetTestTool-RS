@@ -1,0 +1,12 @@
+/target/
+/gen/
+.idea/
+.vscode/
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db
+node_modules/
+app_file/
+dist/
+coverage/
